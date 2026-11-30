@@ -1,0 +1,4 @@
+# The zip ships these bytes as they are: Windows batch files need CRLF, shell scripts LF, whatever the checkout settings
+*.bat -text
+*.sh text eol=lf
+.githooks/* text eol=lf

@@ -1,0 +1,21 @@
+# synthetic Kubernetes pod name in a Phase 2 test log fixture, not a key (gitleaks generic-api-key)
+8f9e5d89251d5dad1e76d318b4505e451297ecb0:harness/phase2/tasks.py:generic-api-key:245
+# the same line without a commit id, so it also matches in a fresh one-commit snapshot (the job set is frozen: no inline mark)
+harness/phase2/tasks.py:generic-api-key:247
+# RFC 6455 example WebSocket handshake nonce (base64 of "the sample nonce") in a test, not a key (gitleaks generic-api-key)
+9ab8548cdd8c86370419d736377ee86e9f961ae9:tests/test_responses_api.py:generic-api-key:157
+# synthetic look-alike keys in the problem-report stripping tests (they must look real to test stripping), not keys
+0ea567516d22b50dfaee9d22d6cef85766b7298d:tests/test_bugreport.py:generic-api-key:37
+0ea567516d22b50dfaee9d22d6cef85766b7298d:tests/test_bugreport.py:generic-api-key:38
+0ea567516d22b50dfaee9d22d6cef85766b7298d:tests/test_bugreport.py:generic-api-key:39
+0ea567516d22b50dfaee9d22d6cef85766b7298d:tests/test_bugreport.py:generic-api-key:41
+0ea567516d22b50dfaee9d22d6cef85766b7298d:tests/test_bugreport.py:generic-api-key:43
+b42c17075ec012b5378d280e708b3db6a1676ad9:tests/test_bugreport.py:jwt:12
+b42c17075ec012b5378d280e708b3db6a1676ad9:tests/test_bugreport.py:generic-api-key:13
+# public SSH host-key fingerprint (SHA256:...) of the Windows test PC in PROGRESS.md, not a secret (gitleaks generic-api-key)
+0880cb7086af8e2c54bafd4ce24c8c49b79048d7:PROGRESS.md:generic-api-key:1914
+# HAL-001 test (Nov 5): made-up password "hunter2-..." in tests/test_responses_chain.py, not a secret; the line now carries gitleaks:allow (c8012f9)
+315ee36202baf7a7a853834da9844ac4cecfe706:tests/test_responses_chain.py:generic-api-key:313
+# made-up agent token "gw-signedcheck-notatoken" in the Mac signed-installer check: it proves the proxy answers 401 to an unknown token; not a key (gitleaks curl-auth-header)
+5685923c50fe311d8e98a3bd08b11e588689420f:tools/mac_signed_install_check.sh:curl-auth-header:58
+tools/mac_signed_install_check.sh:curl-auth-header:58

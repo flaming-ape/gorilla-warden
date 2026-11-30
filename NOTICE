@@ -1,0 +1,13 @@
+Gorilla Warden
+Copyright 2026 Flaming Ape LLC
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+"Gorilla Warden" and "Flaming Ape" are trademarks of Flaming Ape LLC. The Apache
+License does not grant permission to use these names or any associated logos,
+except as required for reasonable and customary use in describing the origin of
+the work (Apache License 2.0, section 6).
+
+This product depends on third-party open-source software, including aiohttp
+(Apache-2.0) and cryptography (Apache-2.0 / BSD-3-Clause), each under its own
+license.

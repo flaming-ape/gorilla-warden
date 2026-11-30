@@ -1,0 +1,37 @@
+# Gorilla Warden in a container. Agents, connections, keys and limits are managed in the dashboard.
+# Publish the ports on the host's loopback only (docker run -p 127.0.0.1:8790:8790 -p 127.0.0.1:8780:8780).
+# First run: the dashboard password is set through a one-time setup link printed in the container's log
+# (docker logs <container>); for a new one: docker exec <container> python -m gw.app setup-link
+#   --config /etc/gorilla-warden/gorilla-warden.toml
+
+[server]
+host = "0.0.0.0"                       # inside the container; the published port decides who can reach it
+port = 8790
+public_url = "http://127.0.0.1:8790"   # the address agents on the host use (change it if you publish elsewhere)
+db = "/data/gorilla-warden.db"
+key_path = "/keys/master.key"          # separate volume, or set GW_MASTER_KEY; keep it out of /data backups
+
+[subscriptions]
+enabled = false
+
+[ui]
+host = "0.0.0.0"
+port = 8780
+# the first name is the one the setup link uses (the container's own name is a random ID the host can't reach);
+# put the name you open the dashboard by first if you publish it elsewhere
+allowed_hosts = ["127.0.0.1"]
+# the dashboard listens on every address inside the container and has no HTTPS of its own: Gorilla Warden starts
+# only with this set, and shows a warning while it is. Publish its port on 127.0.0.1 only (above), or put HTTPS in
+# front of it before publishing it anywhere else
+tls_handled = true
+
+[upstreams]
+anthropic = "https://api.anthropic.com"
+openai = "https://api.openai.com"
+allow_nonlocal = true
+
+[rules]
+cache_markers = true
+trim = true
+loop_detect = true
+loop_threshold = 6

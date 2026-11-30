@@ -1,0 +1,270 @@
+# Copyright 2026 Flaming Ape LLC
+# SPDX-License-Identifier: Apache-2.0
+# Installer and image builds: MANUAL TRIGGER ONLY (initech, 2026-10-05). Run this, and the nightly workflow, before
+# tagging any release or installer build. Standalone bundles (no runtime needed) for Linux/Windows/macOS, .deb,
+# Windows installer, macOS .pkg, Docker (amd64 and arm64), each installed and smoke-tested; artifacts kept 7 days.
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      subscriptions:
+        # Initech, Oct 30: subscription pass-through stays out of beta builds (Claude Code's too) until a provider
+        # authorizes third-party intermediation in writing (gw/features.py)
+        description: "Include personal subscription pass-through (leave off for beta and public builds)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: true
+
+jobs:
+  bundle:
+    # standalone app (DoD 2: no runtime needed), built and smoke-tested on each OS; kept 7 days in this private repo
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]    # Linux on 22.04: the app's glibc floor is 2.35 (bundle-linux.yml)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    # Windows signing (initech, Oct 16): Azure Trusted Signing, signed in with OIDC through a federated credential on
+    # the release-signing environment (main only). No client secret exists or is stored; the three IDs are
+    # environment secrets
+    environment: ${{ matrix.os == 'windows-latest' && 'release-signing' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.14.4"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: python -m pip install -r requirements.txt pyinstaller==6.22.3
+      - run: python packaging/build_bundle.py ${{ !inputs.subscriptions && '--no-subscriptions' || '' }}
+      - name: Signing runs only from main
+        # backup to the release-signing environment's main-only rule (reviewer, Oct 17): a Windows run from any other
+        # ref stops here, before the Azure sign-in, instead of building an unsigned installer
+        if: runner.os == 'Windows' && github.ref != 'refs/heads/main'
+        shell: pwsh
+        run: |
+          Write-Host "FAIL  signing runs only from main (this run: $env:GITHUB_REF)"
+          exit 1
+      - name: Azure sign-in (OIDC, no secret)
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906  # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the app executables
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82  # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: flamingapesigning
+          certificate-profile-name: flamingape-public
+          files-folder: dist/bundle/gorilla-warden
+          files-folder-filter: exe
+          files-folder-recurse: false
+          file-digest: SHA256
+          # every signature timestamped: the certificates last 3 days, an untimestamped signature would expire with them
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          # only the azure/login (OIDC) sign-in above may be used
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Check the app signatures, then remake the zip from the signed files
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./packaging/windows/check_signatures.ps1 dist/bundle/gorilla-warden/gorilla-warden.exe dist/bundle/gorilla-warden/gorilla-warden-tray.exe
+          python packaging/build_bundle.py --zip-only
+      - name: glibc floor (the app must run on glibc 2.35, Ubuntu 22.04)
+        if: runner.os == 'Linux'
+        run: python packaging/glibc_floor.py --max 2.35
+      - name: Bundle smoke (the built app, no Python on its path)
+        run: python -m harness.bundle_smoke
+      - name: .deb (build, install with apt, smoke the installed app, remove)
+        if: runner.os == 'Linux'
+        run: |
+          python packaging/make_deb.py
+          sudo apt-get install -y ./dist/gorilla-warden_*.deb
+          python -m harness.bundle_smoke --exe /usr/bin/gorilla-warden
+          sudo apt-get remove -y gorilla-warden
+          test ! -e /opt/gorilla-warden && test ! -e /usr/bin/gorilla-warden && echo "removed cleanly" || { echo "FAIL  removed cleanly"; exit 1; }
+      - name: .deb real upgrade and removal with the user's background service running
+        if: runner.os == 'Linux'
+        run: |
+          V=$(cd packaging && python -c "from make_zip import VERSION; print(VERSION)")
+          python packaging/make_deb.py --version "$V+upgradetest" --out build/deb-upgrade
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+          for i in $(seq 1 30); do systemctl --user show-environment >/dev/null 2>&1 && break; sleep 1; done
+          pid() { systemctl --user show -p MainPID --value gorilla-warden.service; }
+          sudo apt-get install -y ./dist/gorilla-warden_${V}_*.deb
+          gorilla-warden service install
+          grep '^ExecStart' ~/.config/systemd/user/gorilla-warden.service
+          P1=$(pid); echo "running on $V: pid $P1"
+          sudo apt-get install -y ./build/deb-upgrade/gorilla-warden_${V}+upgradetest_*.deb
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8790/healthz >/dev/null && break; sleep 1; done
+          P2=$(pid); echo "after upgrade to $V+upgradetest: pid $P2"
+          test "$P2" != 0 && test "$P2" != "$P1" && curl -sf http://127.0.0.1:8790/healthz >/dev/null && echo "PASS  upgrade restarted the running service on the new version" || { echo "FAIL  upgrade restarted the running service on the new version"; exit 1; }
+          dpkg-query -W -f='${Version}\n' gorilla-warden | grep -q upgradetest
+          sudo apt-get remove -y gorilla-warden
+          test "$(systemctl --user is-active gorilla-warden.service)" != active && echo "PASS  removal stopped the service" || { echo "FAIL  removal stopped the service"; exit 1; }
+          test "$(systemctl --user is-enabled gorilla-warden.service)" != enabled && echo "PASS  removal disabled the service" || { echo "FAIL  removal disabled the service"; exit 1; }
+          test -d "$HOME/.local/share/gorilla-warden" && echo "PASS  data kept" || { echo "FAIL  data kept"; exit 1; }
+      - name: One-line install (packaging/install-linux.sh from a local copy of the release files; install, update, uninstall)
+        if: runner.os == 'Linux'
+        run: |
+          python packaging/release_files.py --test-key build/test-key dist/release dist/gorilla-warden-*-linux-*.tar.gz
+          cat dist/release/SHA256SUMS
+          python -m http.server 8000 --bind 127.0.0.1 --directory dist/release >/dev/null 2>&1 &
+          export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+          B=http://127.0.0.1:8000
+          for i in $(seq 1 20); do curl -sf $B/SHA256SUMS >/dev/null && break; sleep 0.5; done
+          curl -fsSL $B/install-linux.sh | GW_INSTALL_BASE=$B GW_INSTALL_TEST_KEY="$(cat build/test-key)" sh
+          curl -sf http://127.0.0.1:8790/healthz >/dev/null && echo "PASS  installed and answering" || { echo "FAIL  installed and answering"; exit 1; }
+          grep '^ExecStart' ~/.config/systemd/user/gorilla-warden.service
+          V=$(cd packaging && python -c "from make_zip import VERSION; print(VERSION)")
+          mkdir -p build/upd && cp dist/release/gorilla-warden-$V-linux-x86_64.tar.gz "build/upd/gorilla-warden-$V+u1-linux-x86_64.tar.gz"
+          python packaging/release_files.py --test-key build/test-key2 dist/release2 "build/upd/gorilla-warden-$V+u1-linux-x86_64.tar.gz"
+          python -m http.server 8001 --bind 127.0.0.1 --directory dist/release2 >/dev/null 2>&1 &
+          for i in $(seq 1 20); do curl -sf http://127.0.0.1:8001/SHA256SUMS >/dev/null && break; sleep 0.5; done
+          curl -fsSL http://127.0.0.1:8001/install-linux.sh | GW_INSTALL_BASE=http://127.0.0.1:8001 GW_INSTALL_TEST_KEY="$(cat build/test-key2)" sh | tee build/upd/out.txt
+          grep -q -- "-> $V+u1" build/upd/out.txt && test "$(readlink ~/.local/lib/gorilla-warden/previous)" = "versions/$V" && curl -sf http://127.0.0.1:8790/healthz >/dev/null && echo "PASS  updated, previous kept, answering" || { echo "FAIL  update"; exit 1; }
+          curl -fsSL $B/install-linux.sh | GW_INSTALL_BASE=$B sh -s -- --uninstall
+          test ! -e ~/.local/lib/gorilla-warden && test ! -e ~/.config/systemd/user/gorilla-warden.service && test -d "$HOME/.local/share/gorilla-warden" && echo "PASS  uninstalled, data kept" || { echo "FAIL  uninstall"; exit 1; }
+      - name: Windows installer (build with NSIS, silent install, reinstall, uninstall)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+          python packaging/make_windows_installer.py
+      - name: Sign the installer
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82  # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: flamingapesigning
+          certificate-profile-name: flamingape-public
+          files-folder: dist
+          files-folder-filter: exe
+          files-folder-recurse: false
+          file-digest: SHA256
+          # every signature timestamped: the certificates last 3 days, an untimestamped signature would expire with them
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          # only the azure/login (OIDC) sign-in above may be used
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Check the installer's signature, then installer smoke (silent install, reinstall, uninstall)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./packaging/windows/check_signatures.ps1 dist/gorilla-warden-*-installer.exe
+          python -m harness.installer_smoke
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: bundle-${{ matrix.os }}
+          path: |
+            dist/gorilla-warden-*-*.zip
+            dist/release/*
+            dist/gorilla-warden_*.deb
+            dist/gorilla-warden-*-installer.exe
+          retention-days: 30   # release builds (initech, Oct 19: 30 days; test builds keep 3)
+
+  bundle-macos:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.14.4"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: python -m pip install -r requirements.txt pyinstaller==6.22.3
+      - run: python packaging/build_bundle.py ${{ !inputs.subscriptions && '--no-subscriptions' || '' }}
+      - name: Bundle smoke
+        run: python -m harness.bundle_smoke
+      # the .pkg installs the system service (initech, Nov 17 (d)); this check replaces the per-user one (the initech's OK, Nov 18;
+      # docs/proposed-release-macos-step.md). first_agent / service_smoke drive a per-user install: the Mac round covers them
+      - name: .pkg (build, install the system service, smoke it, uninstall, purge)
+        run: |
+          python packaging/make_macos_pkg.py
+          sudo installer -pkg dist/gorilla-warden-*-macos-*.pkg -target / || { grep -i "gorilla warden\|postinstall" /var/log/install.log | tail -40; exit 1; }
+          grep -i "gorilla warden" /var/log/install.log | tail -5 || true
+          sw_vers
+          # The initech's Mac runs macOS 26.6 (Nov 18); this runner is newer: every installed program file must run on 26.6
+          python packaging/check_macos_minos.py --max 26.6 /Library/GorillaWarden/app
+          ! grep -q "#setup=" /var/log/install.log && echo "no setup link in the Installer log" || { echo "FAIL  setup link in the Installer log"; exit 1; }
+          sudo launchctl print system/com.flamingape.gorilla-warden | grep -q "state = running" && echo "daemon running" || { echo "FAIL  daemon running"; exit 1; }
+          S="/Library/Application Support/GorillaWarden System"
+          sudo test -e "$S/data/gorilla-warden.toml" && ! cat "$S/data/gorilla-warden.toml" 2>/dev/null && echo "data closed to the user" || { echo "FAIL  data closed to the user"; exit 1; }
+          ! launchctl kill TERM system/com.flamingape.gorilla-warden 2>/dev/null && echo "user can't stop it" || { echo "FAIL  user can't stop it"; exit 1; }
+          /Library/GorillaWarden/app/gorilla-warden service check --data-dir "$S/data" --wait 30 || sudo /Library/GorillaWarden/app/gorilla-warden service check --data-dir "$S/data" --wait 30
+          python -m harness.bundle_smoke --exe /Library/GorillaWarden/app/gorilla-warden     # its own ports when 8780/8790 are taken
+          # Initech, Nov 19: two checks Mac round 1 needed a person for. The menu bar (as the user, no sudo) finds the system
+          # service's addresses; the Terminal password reset works as root (round 1: "too many groups")
+          python -c 'import json, sys; d = json.load(open(sys.argv[1])); sys.exit(0 if all(str(d.get(k, "")).startswith("http://") for k in ("proxy", "dashboard")) else 1)' "/Library/Application Support/GorillaWarden Public/addresses.json" && echo "addresses published for the menu bar" || { echo "FAIL  addresses published for the menu bar"; exit 1; }
+          RC=0; printf 'ci-long-enough-1\nci-long-enough-1\n' | sudo /Library/GorillaWarden/app/gorilla-warden admin reset-password --type-password > reset.txt 2>&1 || RC=$?; cat reset.txt
+          test "$RC" = 0 && grep -q "password changed; every browser is signed out" reset.txt && ! grep -q Traceback reset.txt && echo "Terminal reset-password works" || { echo "FAIL  Terminal reset-password"; exit 1; }
+          sudo /Library/GorillaWarden/app/uninstall.sh
+          test ! -e /Library/GorillaWarden && test ! -e /usr/local/bin/gorilla-warden && ! pkgutil --pkgs | grep -q gorilla-warden && echo "removed cleanly" || { echo "FAIL  removed cleanly"; exit 1; }
+          test ! -e /Library/LaunchDaemons/com.flamingape.gorilla-warden.plist && ! sudo launchctl print system/com.flamingape.gorilla-warden >/dev/null 2>&1 && echo "daemon removed" || { echo "FAIL  daemon removed"; exit 1; }
+          sudo test -e "$S/data/gorilla-warden.toml" && echo "settings kept" || { echo "FAIL  settings kept"; exit 1; }
+          sudo installer -pkg dist/gorilla-warden-*-macos-*.pkg -target / || { grep -i "gorilla warden\|postinstall" /var/log/install.log | tail -40; exit 1; }
+          echo DELETE | sudo /Library/GorillaWarden/app/uninstall.sh --purge
+          sudo test ! -e "$S" && ! dscl . -read /Users/_gorillawarden >/dev/null 2>&1 && echo "removed with --purge: data and account deleted" || { echo "FAIL  removed with --purge"; exit 1; }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: bundle-macos
+          path: |
+            dist/gorilla-warden-*-*.zip
+            dist/gorilla-warden-*-macos-*.pkg
+          retention-days: 30   # release builds (initech, Oct 19: 30 days; test builds keep 3)
+
+  docker:
+    # Docker image (DoD 2): build, run as documented, smoke (ports, first-run, key volume, non-root, restart, stop)
+    runs-on: ubuntu-24.04    # pinned Nov 10: ubuntu-latest moved to 26.04, which has no Python 3.14.4 build (gate 20261110-1550)
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - run: docker build --build-arg GW_NO_SUBSCRIPTIONS=${{ !inputs.subscriptions && '1' || '' }} -t gorilla-warden:ci .
+      - run: python3 -m harness.docker_smoke gorilla-warden:ci
+
+  docker-arm64:
+    # the same image built for arm64 (Apple silicon, ARM servers) and smoke-tested under QEMU emulation
+    runs-on: ubuntu-24.04    # pinned Nov 10: ubuntu-latest moved to 26.04, which has no Python 3.14.4 build (gate 20261110-1550)
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130  # v3.7.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3.12.0
+      - run: docker buildx build --platform linux/arm64 --load --build-arg GW_NO_SUBSCRIPTIONS=${{ !inputs.subscriptions && '1' || '' }} -t gorilla-warden:arm64 .
+      - run: docker image inspect -f '{{.Architecture}}' gorilla-warden:arm64 | grep -x arm64
+      - run: python3 -m harness.docker_smoke gorilla-warden:arm64
+        env:
+          GW_SMOKE_SLOW: "5"

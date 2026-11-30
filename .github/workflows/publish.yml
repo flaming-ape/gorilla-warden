@@ -1,0 +1,332 @@
+# Copyright 2026 Flaming Ape LLC
+# SPDX-License-Identifier: Apache-2.0
+# Release pipeline (plan 9.7): MANUAL TRIGGER ONLY, and every run waits for the initech's approval (the `release`
+# environment). The initech signs by hand (Nov 2, option A): the release keys (gw-1, spare gw-2) never reach GitHub; he signs
+# files on his workstation with gw-release-sign.py, which writes <file>.sig ("<key id> <base64>"). No secret is read
+# here. Four actions (freeze checklist Part 2, steps 18-25):
+#   draft   the files of a green `release` run + manifest.payload (the update file's bytes, unsigned) -> a DRAFT
+#           GitHub release v<version>. Nothing is public until the initech presses Publish. The initech then downloads SHA256SUMS
+#           and manifest.payload, signs both, and uploads SHA256SUMS.sig and manifest.payload.sig to the draft.
+#   attach  checks both signatures against the keys built into that release's code, exactly as installs check
+#           them, and puts manifest.json (the file installs download) on the release. Refused if either doesn't
+#           check, the payload doesn't list the release's version, or it is older than the live release's file.
+#   resign  the latest published release's manifest.json, the same versions, downloads and prices, newly dated
+#           (it expires after 35 days); optionally a new rollout % for the newest version (10% -> 100%, or 0 to
+#           halt). Replaces manifest.payload on that release and removes its old .sig: the initech signs it, uploads the
+#           .sig, then runs attach again. Until then the live manifest.json stays as it was.
+#   mac     after the initech signs the Mac installer on his MacBook (gw-mac-sign.sh) and uploads it to the draft (same file
+#           name): checks it against the release run's unsigned one (signed by Flaming Ape LLC, notarized, nothing but
+#           signatures changed), installs it on a macOS runner as the release run does, then puts a new SHA256SUMS and
+#           manifest.payload on the draft (only the .pkg's SHA-256 changes) and removes their old .sig files. The initech's
+#           OK Nov 25, built Nov 29. Runs before the initech signs SHA256SUMS and manifest.payload. No Apple key or secret.
+# No schedule: the 35-day re-sign is started by hand. Christmas (plan 12): the Dec 15 release and the Dec 16 widening
+# are both signed before Dec 18; that file is valid to about Jan 20.
+name: publish
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "draft = new draft release from a release run; mac = take the initech's signed Mac installer on the draft; attach = put the signed manifest.json on it; resign = new manifest.payload for the latest release"
+        type: choice
+        options: [draft, mac, attach, resign]
+        default: draft
+      tag:
+        description: "attach, mac: the release (v0.6.4); empty = the one draft (attach: or the latest release if there's no draft)"
+        default: ""
+      run_id:
+        description: "draft, mac: id of the green `release` workflow run whose files are published"
+        default: ""
+      notes:
+        description: "draft: plain-English notes (required for draft)"
+        default: ""
+      fixed:
+        description: "draft: support tickets fixed, comma-separated (cs-1001,cs-1004)"
+        default: ""
+      rollout:
+        description: "rollout % (draft: default 10; resign: empty = unchanged)"
+        default: ""
+      urgent:
+        description: "draft: urgent (every install offered at once; the initech approves every fast-lane release)"
+        type: boolean
+        default: false
+      expires_days:
+        description: "draft/resign: days the signed manifest stays valid"
+        default: "35"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: inputs.action != 'mac'
+    runs-on: ubuntu-24.04    # pinned Nov 10: ubuntu-latest moved to 26.04, which has no Python 3.14.4 build (gate 20261110-1550)
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: write      # draft releases, manifest.payload and manifest.json uploads
+      actions: read        # the release run's details and artifacts
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ACTION: ${{ inputs.action }}
+      RUN_ID: ${{ inputs.run_id }}
+      NOTES: ${{ inputs.notes }}
+      FIXED: ${{ inputs.fixed }}
+      ROLLOUT: ${{ inputs.rollout }}
+      URGENT: ${{ inputs.urgent }}
+      EXPIRES_DAYS: ${{ inputs.expires_days }}
+      TAG_IN: ${{ inputs.tag }}
+    steps:
+      - name: Check the inputs and the release run
+        id: run
+        run: |
+          set -eu
+          if [ "$ACTION" = draft ]; then
+            case "$RUN_ID" in ''|*[!0-9]*) echo "::error::run_id: the id of a green release run"; exit 1;; esac
+            [ -n "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ] || { echo "::error::notes are required for a release"; exit 1; }
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
+              --jq '[.path, .conclusion, .head_sha, .event] | @tsv' > run.tsv
+            IFS="$(printf '\t')" read -r WF CONCL SHA EVENT < run.tsv
+            echo "release run $RUN_ID: $WF, $CONCL, $SHA, $EVENT"
+            [ "$WF" = .github/workflows/release.yml ] || { echo "::error::run $RUN_ID isn't a release.yml run"; exit 1; }
+            [ "$CONCL" = success ] || { echo "::error::run $RUN_ID didn't pass ($CONCL)"; exit 1; }
+            echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          elif [ "$ACTION" = attach ]; then
+            if [ -n "$TAG_IN" ]; then
+              TAG=$TAG_IN
+            else
+              gh release list --limit 100 --json tagName,isDraft --jq '.[] | select(.isDraft) | .tagName' > drafts.txt
+              case "$(grep -c . drafts.txt || true)" in
+                0) TAG=$(gh release view --json tagName --jq .tagName) ;;
+                1) TAG=$(head -1 drafts.txt) ;;
+                *) echo "::error::several draft releases ($(tr '\n' ' ' < drafts.txt)): give the tag"; exit 1 ;;
+              esac
+            fi
+            case "$TAG" in v[0-9]*) ;; *) echo "::error::tag: v<version>, e.g. v0.6.4"; exit 1;; esac
+            gh release view "$TAG" --json isDraft,targetCommitish --jq '[.isDraft, .targetCommitish] | @tsv' > rel.tsv
+            IFS="$(printf '\t')" read -r DRAFT TARGET < rel.tsv
+            echo "release $TAG: draft $DRAFT, target $TARGET"
+            if [ "$DRAFT" = true ]; then echo "sha=$TARGET" >> "$GITHUB_OUTPUT"; else echo "sha=refs/tags/$TAG" >> "$GITHUB_OUTPUT"; fi
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+            echo "draft=$DRAFT" >> "$GITHUB_OUTPUT"
+          else
+            TAG=$(gh release view --json tagName --jq .tagName)
+            echo "latest release: $TAG"
+            echo "sha=refs/tags/$TAG" >> "$GITHUB_OUTPUT"
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ steps.run.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.14.4"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: python -m pip install -r requirements.txt
+      - name: Draft release (files of the release run + the unsigned manifest.payload)
+        if: inputs.action == 'draft'
+        env:
+          SHA: ${{ steps.run.outputs.sha }}
+        run: |
+          set -eu
+          V=$(cd packaging && python -c "from make_zip import VERSION; print(VERSION)")
+          if gh release view "v$V" >/dev/null 2>&1; then echo "::error::release v$V already exists"; exit 1; fi
+          gh run download "$RUN_ID" -D art
+          mkdir upload
+          find art -type f \( -name 'gorilla-warden*' -o -name SHA256SUMS -o -name install-linux.sh \) | while read -r f; do
+            n=$(basename "$f")
+            if [ -e "upload/$n" ]; then cmp -s "$f" "upload/$n" || { echo "::error::two different files named $n"; exit 1; }; fi
+            cp "$f" "upload/$n"
+          done
+          ls -l upload
+          python packaging/make_manifest.py payload --version "$V" \
+            --assets upload --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$V" \
+            --notes="$NOTES" --fixed="$FIXED" --rollout "${ROLLOUT:-10}" --expires-days "$EXPIRES_DAYS" \
+            $( [ "$URGENT" = true ] && echo --urgent ) --out upload/manifest.payload
+          python - <<'EOF' > notes.md
+          import json
+          print(json.load(open("upload/manifest.payload", "rb"))["versions"][0]["notes"])
+          EOF
+          gh release create "v$V" --draft --target "$SHA" --title "Gorilla Warden $V" --notes-file notes.md upload/*
+          {
+            echo "Draft release v$V made from run $RUN_ID ($SHA). Nothing is public until Publish is pressed on GitHub."
+            echo "Next (the initech): download SHA256SUMS and manifest.payload from the draft, sign both with gw-release-sign.py,"
+            echo "upload SHA256SUMS.sig and manifest.payload.sig to the draft, then run publish -> attach."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Attach the signed manifest.json (signatures checked as installs check them)
+        if: inputs.action == 'attach'
+        env:
+          TAG: ${{ steps.run.outputs.tag }}
+          DRAFT: ${{ steps.run.outputs.draft }}
+        run: |
+          set -eu
+          mkdir -p got
+          gh release download "$TAG" -D got -p manifest.payload -p manifest.payload.sig -p SHA256SUMS -p SHA256SUMS.sig || true
+          for f in manifest.payload manifest.payload.sig SHA256SUMS SHA256SUMS.sig; do
+            [ -f "got/$f" ] || { echo "::error::$f isn't on $TAG (sign it with gw-release-sign.py and upload the .sig)"; exit 1; }
+          done
+          python packaging/make_manifest.py checksig got/SHA256SUMS got/SHA256SUMS.sig
+          python packaging/make_manifest.py attach --payload got/manifest.payload --sig got/manifest.payload.sig \
+            --expect-version "${TAG#v}" --out got/manifest.json | tee attach.txt
+          # an install holding the live release's file refuses an older one: check against it before attaching
+          LIVE=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          if [ -n "$LIVE" ] && gh release download "$LIVE" -p manifest.json -D live 2>/dev/null; then
+            python - <<'EOF'
+          import json, sys
+          sys.path.insert(0, ".")
+          from gw import updatecheck
+          new = updatecheck.verify(open("got/manifest.json", "rb").read())
+          try:
+              live = updatecheck.verify(open("live/manifest.json", "rb").read())
+          except updatecheck.ManifestError as e:
+              print(f"the live release's manifest.json doesn't check here ({e}): not compared")
+              sys.exit(0)
+          if new["issued"] < live["issued"]:
+              print("::error::this payload is older than the live release's update file, so installs would refuse "
+                    "it: run publish -> resign (or a new draft), sign the new manifest.payload, then attach")
+              sys.exit(1)
+          EOF
+          fi
+          gh release upload "$TAG" got/manifest.json --clobber
+          {
+            echo "manifest.json attached to $TAG (draft: $DRAFT). SHA256SUMS.sig checked."
+            cat attach.txt
+            [ "$DRAFT" = true ] && echo "Next (the initech): press Publish on the draft, as the latest release (not a pre-release)."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: New manifest.payload for the latest release (re-dated; the initech signs it, then attach)
+        if: inputs.action == 'resign'
+        env:
+          TAG: ${{ steps.run.outputs.tag }}
+        run: |
+          set -eu
+          gh release download "$TAG" -p manifest.json -D "old/$TAG"
+          mkdir -p "new/$TAG"
+          python packaging/make_manifest.py payload --from "old/$TAG/manifest.json" \
+            ${ROLLOUT:+--rollout "$ROLLOUT"} --expires-days "$EXPIRES_DAYS" --out "new/$TAG/manifest.payload"
+          gh release delete-asset "$TAG" manifest.payload.sig -y 2>/dev/null || true
+          gh release upload "$TAG" "new/$TAG/manifest.payload" --clobber
+          {
+            echo "New manifest.payload on $TAG (rollout: ${ROLLOUT:-unchanged}, valid $EXPIRES_DAYS days once signed)."
+            echo "Next (the initech): download it, sign it with gw-release-sign.py, upload manifest.payload.sig, run publish -> attach."
+            echo "Until then installs keep the current manifest.json."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  mac:
+    # publish -> mac: the initech's signed Mac installer on the draft (see the top). A macOS runner: pkgutil, stapler, spctl,
+    # codesign and the installer exist only there. Waits for the initech's approval like every publish action.
+    if: inputs.action == 'mac'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write      # SHA256SUMS and manifest.payload on the draft
+      actions: read        # the release run's details and artifacts
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ inputs.run_id }}
+      TAG_IN: ${{ inputs.tag }}
+    steps:
+      - name: Find the draft and the release run it was made from
+        id: run
+        run: |
+          set -eu
+          case "$RUN_ID" in ''|*[!0-9]*) echo "::error::run_id: the id of the green release run the draft was made from"; exit 1;; esac
+          if [ -n "$TAG_IN" ]; then
+            TAG=$TAG_IN
+          else
+            gh release list --limit 100 --json tagName,isDraft --jq '.[] | select(.isDraft) | .tagName' > drafts.txt
+            case "$(grep -c . drafts.txt || true)" in
+              1) TAG=$(head -1 drafts.txt) ;;
+              0) echo "::error::no draft release: publish -> mac changes a draft only"; exit 1 ;;
+              *) echo "::error::several draft releases ($(tr '\n' ' ' < drafts.txt)): give the tag"; exit 1 ;;
+            esac
+          fi
+          case "$TAG" in v[0-9]*) ;; *) echo "::error::tag: v<version>, e.g. v0.6.4"; exit 1;; esac
+          gh release view "$TAG" --json isDraft,targetCommitish --jq '[.isDraft, .targetCommitish] | @tsv' > rel.tsv
+          IFS="$(printf '\t')" read -r DRAFT TARGET < rel.tsv
+          [ "$DRAFT" = true ] || { echo "::error::$TAG is published: publish -> mac changes a draft only"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.path, .conclusion, .head_sha] | @tsv' > run.tsv
+          IFS="$(printf '\t')" read -r WF CONCL SHA < run.tsv
+          echo "draft $TAG (target $TARGET); release run $RUN_ID: $WF, $CONCL, $SHA"
+          [ "$WF" = .github/workflows/release.yml ] || { echo "::error::run $RUN_ID isn't a release.yml run"; exit 1; }
+          [ "$CONCL" = success ] || { echo "::error::run $RUN_ID didn't pass ($CONCL)"; exit 1; }
+          [ "$SHA" = "$TARGET" ] || { echo "::error::run $RUN_ID built $SHA, but the draft is for $TARGET"; exit 1; }
+          echo "sha=$TARGET" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ steps.run.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.14.4"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: python -m pip install -r requirements.txt
+      - name: Check the signed installer against the release run's, and remake SHA256SUMS and manifest.payload
+        id: check
+        env:
+          TAG: ${{ steps.run.outputs.tag }}
+        run: |
+          set -eu
+          V=$(cd packaging && python -c "from make_zip import VERSION; print(VERSION)")
+          [ "$TAG" = "v$V" ] || { echo "::error::the draft is $TAG but its code is version $V"; exit 1; }
+          P="gorilla-warden-$V-macos-arm64.pkg"
+          echo "pkg=$P" >> "$GITHUB_OUTPUT"
+          gh run download "$RUN_ID" -n bundle-macos -D unsigned
+          U=$(find unsigned -type f -name "$P" | head -1)
+          [ -n "$U" ] || { echo "::error::run $RUN_ID has no $P"; exit 1; }
+          mkdir -p signed got
+          gh release download "$TAG" -D signed -p "$P"
+          gh release download "$TAG" -D got -p SHA256SUMS -p manifest.payload
+          bash packaging/mac_release_check.sh "$U" "signed/$P" | tee check.txt
+          python packaging/make_manifest.py mac-swap --payload got/manifest.payload --sums got/SHA256SUMS \
+            --unsigned "$U" --signed "signed/$P" --out-dir new | tee swap.txt
+      - name: Install the signed installer as the system service, smoke it, uninstall, purge (as the release run does)
+        env:
+          P: ${{ steps.check.outputs.pkg }}
+        run: |
+          sudo installer -pkg "signed/$P" -target / || { grep -i "gorilla warden\|postinstall" /var/log/install.log | tail -40; exit 1; }
+          grep -i "gorilla warden" /var/log/install.log | tail -5 || true
+          sw_vers
+          # The initech's Mac runs macOS 26.6 (Nov 18); this runner is newer: every installed program file must run on 26.6
+          python packaging/check_macos_minos.py --max 26.6 /Library/GorillaWarden/app
+          ! grep -q "#setup=" /var/log/install.log && echo "no setup link in the Installer log" || { echo "FAIL  setup link in the Installer log"; exit 1; }
+          sudo launchctl print system/com.flamingape.gorilla-warden | grep -q "state = running" && echo "daemon running" || { echo "FAIL  daemon running"; exit 1; }
+          S="/Library/Application Support/GorillaWarden System"
+          sudo test -e "$S/data/gorilla-warden.toml" && ! cat "$S/data/gorilla-warden.toml" 2>/dev/null && echo "data closed to the user" || { echo "FAIL  data closed to the user"; exit 1; }
+          ! launchctl kill TERM system/com.flamingape.gorilla-warden 2>/dev/null && echo "user can't stop it" || { echo "FAIL  user can't stop it"; exit 1; }
+          /Library/GorillaWarden/app/gorilla-warden service check --data-dir "$S/data" --wait 30 || sudo /Library/GorillaWarden/app/gorilla-warden service check --data-dir "$S/data" --wait 30
+          python -m harness.bundle_smoke --exe /Library/GorillaWarden/app/gorilla-warden     # its own ports when 8780/8790 are taken
+          # Initech, Nov 19: two checks Mac round 1 needed a person for. The menu bar (as the user, no sudo) finds the system
+          # service's addresses; the Terminal password reset works as root (round 1: "too many groups")
+          python -c 'import json, sys; d = json.load(open(sys.argv[1])); sys.exit(0 if all(str(d.get(k, "")).startswith("http://") for k in ("proxy", "dashboard")) else 1)' "/Library/Application Support/GorillaWarden Public/addresses.json" && echo "addresses published for the menu bar" || { echo "FAIL  addresses published for the menu bar"; exit 1; }
+          RC=0; printf 'ci-long-enough-1\nci-long-enough-1\n' | sudo /Library/GorillaWarden/app/gorilla-warden admin reset-password --type-password > reset.txt 2>&1 || RC=$?; cat reset.txt
+          test "$RC" = 0 && grep -q "password changed; every browser is signed out" reset.txt && ! grep -q Traceback reset.txt && echo "Terminal reset-password works" || { echo "FAIL  Terminal reset-password"; exit 1; }
+          sudo /Library/GorillaWarden/app/uninstall.sh
+          test ! -e /Library/GorillaWarden && test ! -e /usr/local/bin/gorilla-warden && ! pkgutil --pkgs | grep -q gorilla-warden && echo "removed cleanly" || { echo "FAIL  removed cleanly"; exit 1; }
+          test ! -e /Library/LaunchDaemons/com.flamingape.gorilla-warden.plist && ! sudo launchctl print system/com.flamingape.gorilla-warden >/dev/null 2>&1 && echo "daemon removed" || { echo "FAIL  daemon removed"; exit 1; }
+          sudo test -e "$S/data/gorilla-warden.toml" && echo "settings kept" || { echo "FAIL  settings kept"; exit 1; }
+          sudo installer -pkg "signed/$P" -target / || { grep -i "gorilla warden\|postinstall" /var/log/install.log | tail -40; exit 1; }
+          echo DELETE | sudo /Library/GorillaWarden/app/uninstall.sh --purge
+          sudo test ! -e "$S" && ! dscl . -read /Users/_gorillawarden >/dev/null 2>&1 && echo "removed with --purge: data and account deleted" || { echo "FAIL  removed with --purge"; exit 1; }
+      - name: New SHA256SUMS and manifest.payload on the draft (their old .sig files removed)
+        env:
+          TAG: ${{ steps.run.outputs.tag }}
+        run: |
+          set -eu
+          for f in SHA256SUMS.sig manifest.payload.sig manifest.json; do gh release delete-asset "$TAG" "$f" -y 2>/dev/null || true; done
+          gh release upload "$TAG" new/SHA256SUMS new/manifest.payload --clobber
+          {
+            echo "Signed Mac installer checked and installed; $TAG's SHA256SUMS and manifest.payload remade for it."
+            cat check.txt swap.txt
+            echo "Next (the initech): download SHA256SUMS and manifest.payload from the draft, sign both with gw-release-sign.py,"
+            echo "upload SHA256SUMS.sig and manifest.payload.sig to the draft, then run publish -> attach."
+          } >> "$GITHUB_STEP_SUMMARY"

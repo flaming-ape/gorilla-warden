@@ -1,0 +1,36 @@
+#!/bin/sh
+# Copyright 2026 Flaming Ape LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Refuses a push that carries a commit whose author or committer address isn't one of the project's public ones:
+# the company address, or GitHub's private noreply addresses (contributors who keep their address private).
+# Rule from the maintainers: no personal address in a public commit. Turn it on once per clone:
+#     git config core.hooksPath .githooks
+# Fix a refused commit with: git commit --amend --reset-author (after setting user.email), or git rebase.
+
+bad=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+    case "$local_sha" in *[!0]*) ;; *) continue ;; esac            # a branch deletion carries no commits
+    range="$local_sha --not --remotes"                               # a new branch: what no remote has yet
+    case "$remote_sha" in
+        *[!0]*) if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then range="$remote_sha..$local_sha"; fi ;;
+    esac
+    # shellcheck disable=SC2086
+    if ! addrs=$(git log --format='%ae%n%ce' $range); then
+        echo "pre-push: couldn't list the commits of $local_ref; refused to be safe." >&2
+        bad=1
+        continue
+    fi
+    for addr in $(printf '%s\n' "$addrs" | sort -u); do
+        case "$addr" in
+            noreply@flamingape.ai|noreply@github.com|*@users.noreply.github.com) ;;
+            *) echo "pre-push: $local_ref has a commit by $addr, which isn't a public project address." >&2
+               bad=1 ;;
+        esac
+    done
+done
+if [ "$bad" -ne 0 ]; then
+    echo "pre-push: refused. Use the company address or your GitHub noreply address (see .githooks/pre-push)." >&2
+    exit 1
+fi
+exit 0

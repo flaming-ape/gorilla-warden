@@ -1,0 +1,25 @@
+# Spend and usage control for agents that run unattended (no human watching).
+# Loop stop catches the common runaway shapes early; the hourly cap is the
+# hard backstop for anything it misses. Interactive agents can keep "warn".
+[server]
+port = 8790
+db = "gw.db"
+
+[upstreams]
+anthropic = "https://api.anthropic.com"
+openai = "https://api.openai.com"
+allow_nonlocal = true
+
+[rules]
+cache_markers = true
+trim = true
+loop_detect = true
+loop_threshold = 6
+
+[agents."initech/*"]                 # interactive use: warnings only
+on_limit = "warn"
+max_tokens_per_hour = 5000000
+
+[agents."initech/unattended"]        # unattended agents: hard backstop
+on_limit = "block"
+max_tokens_per_hour = 3000000    # real Claude Code tasks used 0.1-0.6M tokens each

@@ -1,0 +1,991 @@
+<!doctype html>
+<!-- Copyright 2026 Flaming Ape LLC. SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gorilla Warden</title>
+<link rel="icon" href="/favicon.ico">
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7; --surface: #fcfcfb; --surface-2: #f2f1ec; --border: rgba(11,11,11,0.10);
+  --text: #0b0b0b; --text-2: #52514e; --muted: #6f6d68; --grid: #e1e0d9; --axis: #c3c2b7;
+  --accent: #2672d0; --accent-ink: #ffffff;
+  /* agent colours (--s1..--s7, = gw/ui.py PALETTE): no red, amber/orange/yellow or green, which mean a status here
+     (initech, Nov 12, colour dot option a); --s8 is red, kept for "blocked" */
+  --s1: #2a78d6; --s2: #e761a4; --s3: #0e9bb0; --s4: #ab79f5; --s5: #5b646f; --s6: #bb3b87; --s7: #1f3f8a; --s8: #e34948;
+  --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #d03b3b; --good-ink: #006300;
+  --critical-ink: #c43333; --warning-ink: #8a5a00;   /* text in these colours: WCAG AA 4.5:1 on every surface */
+  --neutral-bar: #898781;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #141413; --surface: #1f1e1d; --surface-2: #262624; --border: rgba(255,255,255,0.10);
+    --text: #f5f4ef; --text-2: #b4b2a9; --muted: #9b9990; --grid: #2f2e2b; --axis: #3d3c38;
+    --accent: #2672d0;
+    --s1: #3987e5; --s2: #e46fa8; --s3: #1aa8be; --s4: #b088f5; --s5: #8790a0; --s6: #cc4f97; --s7: #c9d6f2; --s8: #e66767;
+    --good: #1d9e75; --warning: #d08a2a; --critical: #e24b4a;   /* flamingape.ai's live-flow colours */
+    --good-ink: #22b384; --neutral-bar: #6f6d68; --critical-ink: #ec6b6a; --warning-ink: #d08a2a;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #141413; --surface: #1f1e1d; --surface-2: #262624; --border: rgba(255,255,255,0.10);
+  --text: #f5f4ef; --text-2: #b4b2a9; --muted: #9b9990; --grid: #2f2e2b; --axis: #3d3c38;
+  --accent: #2672d0;
+  --s1: #3987e5; --s2: #e46fa8; --s3: #1aa8be; --s4: #b088f5; --s5: #8790a0; --s6: #cc4f97; --s7: #c9d6f2; --s8: #e66767;
+  --good: #1d9e75; --warning: #d08a2a; --critical: #e24b4a;   /* flamingape.ai's live-flow colours */
+  --good-ink: #22b384; --neutral-bar: #6f6d68; --critical-ink: #ec6b6a; --warning-ink: #d08a2a;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text);
+       font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--surface);
+         border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
+header h1 { font-size: 17px; margin: 0; font-weight: 650; flex: none; }   /* never squeezed: the controls' row gives way, not the title */
+/* the Flaming Ape head, about the height of the name (the initech, re-flight note 6); the full logo is only in the installer */
+/* the neon head of the app icon (initech, Nov 17): black inside the head, so no filter on a light page either */
+header h1 .brand { height: 1.5em; width: auto; vertical-align: -0.38em; margin-right: 4px; }
+/* this copy's version, small and gray right under the name (initech, Nov 19: easy to see for bug reports and the update banner);
+   placed in the header's own bottom padding, so the header keeps its height */
+header h1 { position: relative; }
+header h1 .app-version { position: absolute; left: calc(1.5em + 4px); top: calc(100% - 1px); font-size: 11px; font-weight: 400;
+                         line-height: 1; color: var(--muted); white-space: nowrap; }
+.acct { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }   /* Sign out, the support link under it (initech, Nov 12) */
+@media (min-width: 1200px) {
+  /* the link sits at the right end of the tab row (always the header's last line, and the tabs end near 975px since the
+     Add/Remove Provider tab, Nov 12; 830px before, with a 1060px breakpoint), just
+     under Sign out, so the header stays its usual height (the Dashboard is already tight at 1366x610) */
+  .acct .support-link { position: absolute; right: 20px; bottom: 15px; }
+}
+.support-link { font-size: 12px; line-height: 1.2; color: var(--muted); text-decoration: none; white-space: nowrap; }
+.support-link:hover, .support-link:focus-visible { color: var(--text); text-decoration: underline; }
+/* a drawn cup, not the emoji, which each system draws its own way (Windows: a cup from above; initech, Nov 17) */
+/* Programs on this computer, Linux/macOS system install: the terminal command's small line (initech, Nov 17) */
+/* macOS system install before setup: only where to choose the password (initech, Nov 18, 3a) */
+#auth-form.by-dialog > :not(#auth-hint) { display: none; }
+#auth-form.by-dialog #auth-hint { font-size: 14px; color: var(--text); }
+.mac-steps { margin: 4px 0 10px; padding-left: 22px; line-height: 1.6; }
+.mac-then { margin: 0 0 12px; }
+.mac-adv { margin: 0 0 4px; font-size: 12.5px; color: var(--muted); }
+/* its own box; breaks only between words, never inside one */
+.mac-cmd { display: block; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px;
+  line-height: 1.5; white-space: normal; word-break: normal; overflow-wrap: normal; }
+.mac-cmd span { white-space: nowrap; }
+#onboard .ob-adv { font-size: 12px; margin: -4px 0 10px; }
+/* the small Advanced line under a plain-words message: technical details for whoever needs them (initech, Nov 18) */
+.adv-line { display: inline-block; font-size: 12px; font-weight: 400; color: var(--muted); }
+p.adv-line, div.adv-line { display: block; margin: 2px 0 0; }
+.support-link .cup { vertical-align: -2px; margin-right: 4px; }
+#savings-support a { color: inherit; }
+.known-list { margin: 10px 0 0; padding-left: 20px; line-height: 1.5; max-width: 80ch; }
+.known-list li { margin: 6px 0; }
+#known-gate { max-width: 880px; margin: 6vh auto; padding: 0 16px; }
+#kg-changed { margin: 10px 0 0; padding: 8px 12px; border-radius: 6px; background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning-ink); }
+#kg-list li.kg-new::marker { color: var(--warning-ink); }
+#kg-list .kg-tag { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 4px; font-size: 12px; font-weight: 600; color: var(--warning-ink); border: 1px solid currentColor; }
+nav { display: flex; gap: 4px; flex-wrap: nowrap; overflow-x: auto; order: 3; flex-basis: 100%; margin: -6px 0 -4px -12px; }
+/* the plan badge (flight note 2): neutral colours only, never a status colour (green/amber/red mean something here) */
+.plan-badge { font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; vertical-align: 2px;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2); }
+.plan-sep { color: var(--muted); font-weight: 400; }
+/* sub-tabs inside a tab (flight notes 1 and 3) */
+.subtabs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 12px; border-bottom: 1px solid var(--border); }
+.subtabs button { border: 0; border-bottom: 2px solid transparent; background: none; padding: 6px 10px; cursor: pointer;
+  color: var(--text-2); margin-bottom: -1px; }
+.subtabs button[aria-selected="true"] { border-bottom-color: var(--text); color: var(--text); font-weight: 600; }
+nav button { flex: none; white-space: nowrap; border: 0; background: none; padding: 6px 9px; border-radius: 8px; cursor: pointer; color: var(--text-2); }
+nav button[aria-current="page"] { background: var(--surface-2); color: var(--text); font-weight: 600; }
+.spacer { flex: 1; }
+main { max-width: 1240px; margin: 0 auto; padding: 20px; }
+/* the Dashboard takes more of a wide window, so its one row of tiles reads in full at 1280 and 1366 wide (layout pass, Nov 12) */
+main:has(> #v-dashboard:not(.hidden)) { max-width: 1400px; }
+/* a tab's long list scrolls inside its card, so the page itself fits one screen (the initech's round 2) */
+#export-form label { display: inline-flex; align-items: center; gap: 6px; } #export-form select { width: auto; }
+.pane-scroll { overflow-y: auto; max-height: 300px; } .pane-scroll.tall { max-height: calc(100vh - 270px); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+.card h2 { font-size: 14px; margin: 0 0 4px; font-weight: 600; }
+.sub { color: var(--muted); font-size: 12.5px; margin: 0 0 10px; }
+.grid { display: grid; gap: 14px; }
+.tiles { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); margin-bottom: 14px; }
+.tile .label { color: var(--text-2); font-size: 12.5px; }
+.tile .value { font-size: 24px; font-weight: 600; margin-top: 2px; }
+.tile .note { color: var(--muted); font-size: 12px; }
+/* a field's ↺ reset (round 2): in the corner, shown on hover or keyboard focus */
+.tile, .sv.rz { position: relative; }
+.reset-ico { position: absolute; top: 4px; right: 4px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2);
+  border-radius: 6px; font-size: 12px; line-height: 1; padding: 2px 5px; cursor: pointer; opacity: 0; transition: opacity .12s; }
+.tile:hover .reset-ico, .sv.rz:hover .reset-ico, .reset-ico:focus-visible { opacity: 1; }
+.sv.rz .reset-ico { top: -2px; right: -22px; }
+.tile.since .note { color: var(--text-2); font-weight: 600; }
+/* one row of short tiles on the Dashboard tab (the initech's round 2: the whole tab on one screen); the note's full text on hover */
+#v-dashboard .tiles { grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 10px; }
+#v-dashboard .tile { padding: 8px 12px; } #v-dashboard .tile .value { font-size: 20px; white-space: nowrap; }
+#v-dashboard .tile .note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* the flow's busy/queued tile joins the row (layout pass: the tiles under the flow pushed the Dashboard past one
+   screen), next to Agents monitored */
+#dash-tiles .tile { order: 1; } #tiles > .tile:first-child, #f-tiles > .tile { order: 0; }
+#v-dashboard .tile .note.q { color: var(--warning-ink); font-weight: 600; }
+/* note 1: short windows (1280x800 laptops) keep the dashboard on one screen: less padding, tile labels on one line (full label on hover) */
+@media (max-height: 860px) { main { padding-top: 10px; padding-bottom: 10px; } #v-dashboard .tile .label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } }
+/* the Warning/Caution Summary tile (initech, Nov 12, note B): a button; its title may wrap to two lines, set tighter so
+   the row of tiles keeps its height; the counts in the Agent Alert System's heading inks */
+#v-dashboard .tile.alerts { text-align: left; font: inherit; color: inherit; cursor: pointer; width: 100%; padding-top: 5px; padding-bottom: 4px; }
+#v-dashboard .tile.alerts:hover { border-color: var(--axis); }
+#v-dashboard .tile.alerts .label { white-space: normal; overflow: visible; font-size: 12px; line-height: 1.1; }
+#v-dashboard .tile.alerts .value { margin-top: 0; font-size: 18px; line-height: 1.1; }
+/* "9 warnings · 2 cautions" on two short lines when the tile is narrow (1366, 1280), never cut */
+#v-dashboard .tile.alerts .note { white-space: normal; overflow: visible; font-size: 11.5px; line-height: 1.15; }
+#v-dashboard .tile.alerts .w, #v-dashboard .tile.alerts .c { white-space: nowrap; } #v-dashboard .tile.alerts .w { color: var(--critical-ink); font-weight: 600; }
+#v-dashboard .tile.alerts .c { color: var(--warning-ink); font-weight: 600; }
+.two { grid-template-columns: 1fr 1fr; }
+@media (max-width: 860px) { .two { grid-template-columns: 1fr; } }
+.btn { border: 1px solid var(--border); background: var(--surface-2); padding: 7px 12px; border-radius: 8px; cursor: pointer; }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.btn.danger { color: var(--critical-ink); }
+.noprice { margin-top: 6px; font-size: 12.5px; color: var(--warning-ink); background: color-mix(in srgb, var(--warning) 14%, transparent); border-radius: 6px; padding: 4px 8px; }
+.btn.ok { background: #006300; color: #fff; border-color: transparent; }
+.btns { display: flex; gap: 8px; flex-wrap: nowrap; }   /* an agent's buttons stay on one line */
+@media (max-width: 600px) { .btns { flex-wrap: wrap; } }
+.btn:disabled { opacity: .5; cursor: default; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+label.f { display: grid; gap: 4px; font-size: 12.5px; color: var(--text-2); }
+input[type=text], input[type=password], input[type=number], select, textarea {
+  background: var(--surface); border: 1px solid var(--axis); border-radius: 8px; padding: 7px 9px; min-width: 0; width: 100%; }
+.form { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); align-items: end; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+th { color: var(--text-2); font-weight: 600; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+code, pre { font: 12.5px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+pre { background: var(--surface-2); padding: 10px; border-radius: 8px; overflow-x: auto; margin: 6px 0; white-space: pre-wrap; word-break: break-all; }
+.pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 12px;
+        border: 1px solid var(--border); background: var(--surface-2); }
+.err { color: var(--critical-ink); min-height: 1.2em; font-size: 13px; }
+/* a message's "Advanced:" part, sent after a line break, goes on its own line underneath (the initech's plain-words order, Nov 18) */
+.err, .check { white-space: pre-line; }
+.choices { display: grid; gap: 8px; margin: 10px 0; }
+.btn.choice { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 10px 14px; white-space: normal; height: auto; }
+.btn.choice.picked { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.btn.choice:disabled { opacity: .6; cursor: default; }
+/* a choice this build doesn't offer (the initech's review 7, note 2): grayed, the amber line under it */
+.btn.choice:disabled { width: 100%; cursor: not-allowed; }
+.awaiting { margin: 4px 0 0 2px; font-size: 13px; font-weight: 600; color: var(--warning-ink); }
+/* Programs on this computer: a program known to use a plan sign-in, grayed (initech, Nov 15) */
+#onboard .ob-off > b { color: var(--muted); }
+#onboard .ob-await .awaiting { margin: 0; }
+.check { font-size: 13px; margin-top: 8px; min-height: 1.2em; }
+.check.ok { color: var(--good-ink); } .check.bad { color: var(--critical-ink); } .check.wait { color: var(--muted); }
+/* How to connect (the initech's 0.6.3 install check, note a): one system's box per step, Copy on the right beside it */
+.codebox { display: flex; align-items: flex-start; gap: 8px; margin: 6px 0; }
+.codebox pre { flex: 1; min-width: 0; margin: 0; }
+.codebox .btn { flex: none; }
+.btn.sm { font-size: 12.5px; padding: 4px 10px; }
+.os-pick { display: inline-flex; gap: 0; margin: 2px 0 4px; }
+.os-pick .btn { border-radius: 0; }
+.os-pick .btn:first-child { border-radius: 8px 0 0 8px; } .os-pick .btn:last-child { border-radius: 0 8px 8px 0; margin-left: -1px; }
+.os-pick .btn[aria-pressed="true"] { background: var(--text); color: var(--surface); border-color: var(--text); }
+.connect-steps[data-os-now="win"] [data-os-box="unix"], .connect-steps[data-os-now="win"] [data-os-box="test-unix"],
+.connect-steps[data-os-now="unix"] [data-os-box="win"], .connect-steps[data-os-now="unix"] [data-os-box="test-win"] { display: none; }
+/* the numbered steps and Codex's token box follow the same choice (the initech's standing order, Nov 18) */
+.connect-steps[data-os-now="win"] [data-os-steps="unix"], .connect-steps[data-os-now="unix"] [data-os-steps="win"],
+.connect-steps[data-os-now="win"] [data-os-box="codex-unix"], .connect-steps[data-os-now="unix"] [data-os-box="codex-win"] { display: none; }
+.box-name { font-size: 12.5px; font-weight: 600; margin: 10px 0 0; }
+.check-row { display: flex; align-items: flex-start; gap: 10px; }
+.check-row .check { flex: 1; } .check-row .btn { flex: none; margin-top: 4px; }
+.muted { color: var(--muted); }
+.switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; border: 1px solid var(--border);
+          background: var(--surface-2); padding: 5px 12px 5px 6px; border-radius: 999px; }
+.switch .knob { width: 38px; height: 22px; border-radius: 999px; background: var(--neutral-bar); position: relative; transition: background .2s; }
+.switch .knob::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%;
+                       background: #fff; transition: left .2s; }
+.switch[aria-checked="true"] .knob { background: var(--good); } .switch[aria-checked="false"] .knob { background: var(--warning); }
+.switch[aria-checked="true"] #mode-label { color: var(--good-ink); } .switch[aria-checked="false"] #mode-label { color: var(--warning-ink); }
+#f-warden .l.mode-on, .fhd .mode-on { color: var(--good-ink); } #f-warden .l.mode-off, .fhd .mode-off { color: var(--warning-ink); }
+.switch:disabled { cursor: default; opacity: .55; }
+.card.locked h2 { opacity: .6; }
+.switch[aria-checked="true"] .knob::after { left: 19px; }
+.chart-wrap { position: relative; }
+.smc + .smc { margin-top: 4px; } .smc .smh { font-size: 12.5px; display: flex; gap: 8px; align-items: baseline; }
+.chart-wrap svg { display: block; width: 100%; height: auto; overflow: visible; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--border);
+       border-radius: 8px; padding: 8px 10px; font-size: 12.5px; box-shadow: 0 4px 16px rgba(0,0,0,.12);
+       display: none; z-index: 3; min-width: 150px; }
+.tip .tr { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; flex: none; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--text-2); margin: 6px 0 2px; }
+.legend span { display: inline-flex; align-items: center; }
+.meter { display: grid; grid-template-columns: minmax(120px, 200px) 1fr auto; gap: 10px; align-items: center; margin: 6px 0; }
+.bar { height: 10px; background: var(--surface-2); border-radius: 999px; overflow: hidden; position: relative; }
+.bar > i { position: absolute; inset: 0 auto 0 0; border-radius: 999px; }
+/* live data flow window */
+.flow { position: relative; display: grid; grid-template-columns: minmax(230px, 1.25fr) minmax(170px, 210px) minmax(210px, 1fr);
+        column-gap: 64px; align-items: center; min-height: 160px; }
+.flow-lanes { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 0; }
+.fcol { display: grid; gap: 6px; position: relative; z-index: 1; }
+.frow { display: grid; grid-template-columns: 10px 1fr auto; align-items: center; gap: 8px; padding: 4px 10px 4px 8px;
+        background: var(--surface-2); border: 1px solid var(--border); border-left: 4px solid var(--c); border-radius: 8px; }
+.frow .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); }
+.frow.idle .dot { opacity: .35; }
+.frow .nm { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.frow .st { font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.frow .st code { font-size: 11.5px; background: var(--surface); padding: 0 4px; border-radius: 4px; }
+.frow .sp { font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; color: var(--text-2); }
+.frow.p-warn { background: color-mix(in srgb, var(--warning) 14%, var(--surface-2)); }
+.frow.p-block { background: color-mix(in srgb, var(--critical) 14%, var(--surface-2)); }
+.frow.p-warn .st, .frow.p-block .st { color: var(--text); }
+/* the per-agent view (the initech's Nov 10 flight note 5): ten one-line slots, the same height with 1 agent or 10, so the
+   dashboard's layout doesn't move as agents are added; above 10 the Agent Alert System takes the same place */
+#f-agents { min-height: 390px; align-content: start; }
+#f-agents.slots { grid-auto-rows: 35px; gap: 4px; height: 390px; }
+#f-agents.slots .frow { grid-template-columns: 10px minmax(80px, 150px) minmax(0, 1fr) auto; padding: 0 10px 0 8px; }
+/* a short window (1366x768 at 100%, or 125% zoom): one screen with lower slots and less padding; the Agent Alert
+   System lists fewer entries per box at the same height (app.js SHORT_WINDOW) */
+@media (max-height: 780px) {
+  #f-agents { min-height: 248px; } #f-agents.slots { grid-auto-rows: 23px; gap: 2.5px; height: 248px; }
+  #f-agents.slots .frow { border-radius: 6px; }
+  #v-dashboard > .card { padding: 10px 14px; } #v-dashboard .fheads { margin: 4px 0 2px; }
+  header { padding-top: 8px; padding-bottom: 8px; }
+  main { padding-top: 6px; padding-bottom: 6px; } #v-dashboard .tile { padding: 6px 12px; } #dash-tiles { margin-bottom: 8px; }
+  #v-dashboard .fleet { margin: 0 0 4px; } #v-dashboard .fsum { margin-bottom: 4px; } #v-dashboard .fbox { margin-bottom: 4px; } #v-dashboard .fbox.green { padding-top: 3px; padding-bottom: 3px; }
+}
+/* a 1280-wide window: the one row of tiles is tight, so less side padding keeps every label whole */
+@media (max-width: 1300px) { #v-dashboard .tile { padding-left: 8px; padding-right: 8px; } }
+.fcallout { margin: 6px 0 0; padding: 5px 10px; border-radius: 8px; font-size: 12.5px; font-weight: 600; width: fit-content;
+  border: 1px solid var(--warning); color: var(--warning-ink); background: color-mix(in srgb, var(--warning) 12%, var(--surface)); }
+/* the callout takes the legend's place on the header line, on one line (the whole text on hover): as a line of its
+   own it pushed every row and tile down 54 px for 8 s on each block (simulation note 2), and over the flow it hid
+   the stopped agent's row */
+.flow-head .fcallout { margin: 0; padding: 0 10px; line-height: 18px;   /* 20 px tall, as the heading: showing it never moves the flow (sim re-run, Nov 12) */
+   flex: 0 1 auto; min-width: 0; max-width: 62%;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.flow-head:has(> .fcallout:not([hidden])) > .flegend { display: none; }
+.fcallout.crit { border-color: var(--critical); color: var(--critical-ink); background: color-mix(in srgb, var(--critical) 12%, var(--surface)); }
+.fhours { margin-top: 12px; }
+/* "How it's counted" opens over both cards in two columns, so the tab keeps one pane (flight note 10) */
+#savings details[open] > ul { position: absolute; left: 0; right: 0; z-index: 4; margin: 6px 0 0; padding: 14px 18px 14px 34px;
+  columns: 2; column-gap: 36px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 6px 24px rgba(0,0,0,.18); font-size: 13px; } #savings details[open] > ul li { break-inside: avoid; }
+.export-wrap { position: relative; } #export-panel { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 4;
+  width: max-content; max-width: min(760px, 92vw); box-shadow: 0 6px 24px rgba(0,0,0,.18); }
+/* the spend-per-hour chart's dollar scale (flight note 11) */
+.fhours .plot { display: grid; grid-template-columns: auto 1fr; gap: 6px; }
+.fhours .yax { display: flex; flex-direction: column; justify-content: space-between; height: 64px; font-size: 11px;
+  color: var(--text-2); text-align: right; font-variant-numeric: tabular-nums; }
+.fhours .hd { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12.5px; color: var(--text-2); margin-bottom: 4px; }
+.fhours .hd > span, .fhours .ax span { white-space: nowrap; }
+.fhours .bars { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; align-items: end; height: 64px;
+  border-bottom: 1px solid var(--axis); }
+.fhours .b { display: flex; flex-direction: column-reverse; height: 100%; border-radius: 3px 3px 0 0; }
+.fhours .b.now { outline: 1.5px solid var(--text-2); outline-offset: 1px; }
+.fhours .b i { display: block; min-height: 0; } .fhours .b .s { background: var(--axis); } .fhours .b .g { background: var(--good); }
+.fhours .ax { display: grid; grid-template-columns: repeat(24, 1fr); font-size: 11px; color: var(--text-2); margin-top: 2px; }
+/* fleet view (above 25 agents, initech, Nov 1): Agent Alert System boxes, worst first; icons and words, not colour alone */
+.fleet { margin: 8px 0 12px; }
+/* the Agent Alert System's summary (flight note 6): agents in each state now, worst first; each opens the agent list */
+.fsum { display: flex; flex-wrap: wrap; gap: 2px 18px; margin-bottom: 8px; } .fsum button { border: 0; background: none; padding: 1px 0; text-align: left;
+  cursor: pointer; font-weight: 700; font-size: 13.5px; } .fsum button:hover { text-decoration: underline; }
+.fsum .red { color: var(--critical-ink); } .fsum .yellow { color: var(--warning-ink); } .fsum .green { color: var(--good-ink); } .fsum .grey { color: var(--muted); }
+/* the Agent Alert System's entries link to the agent's line and its events (the initech's walkthrough notes 7-9) */
+.fbox .bh .bt { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; } .fbox .bh .bt:hover { text-decoration: underline; }
+.fbox .r .lnk.fl { padding: 0; font-size: inherit; color: inherit; font-weight: inherit; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fbox .r .who .lnk.fl { font-weight: 700; }
+.fbox.expanded .fall { max-height: 300px; overflow-y: auto; }
+@media (max-height: 780px) { .fbox.expanded .fall { max-height: 160px; } }
+.fleet .fhd { font-weight: 700; letter-spacing: .04em; font-size: 13px; margin-bottom: 6px; }
+.fbox { border: 1px solid var(--border); border-left-width: 5px; border-radius: 8px; padding: 6px 10px; margin-bottom: 8px; font-size: 13px; }
+.fbox .bh { font-weight: 700; display: flex; gap: 8px; align-items: baseline; }
+/* folded (over 10 agents, the initech's review 5b, note 8): the whole box opens its list; open, its heading folds it */
+.fbox.folded, .fbox.expanded .bh { cursor: pointer; } .fbox.folded:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.fbox.red { border-color: var(--critical); background: color-mix(in srgb, var(--critical) 9%, var(--surface)); } .fbox.red .bh { color: var(--critical-ink); }
+#agents-sum .sgrp { background: none; border: 0; padding: 2px 6px; border-radius: 6px; cursor: pointer; font: inherit; color: inherit; }
+#agents-sum .sgrp:hover, #agents-sum .sgrp[aria-pressed="true"] { background: color-mix(in srgb, var(--accent, var(--good)) 14%, transparent); }
+.fbox.yellow { border-color: var(--warning); background: color-mix(in srgb, var(--warning) 10%, var(--surface)); } .fbox.yellow .bh { color: var(--warning-ink); }
+.fbox.green { border-color: var(--good); } .fbox.green .bh { color: var(--good-ink); }
+.fbox .r { display: grid; grid-template-columns: 12px minmax(12em, 24em) 1fr auto; gap: 8px; padding: 2px 0; border-top: 1px solid var(--border); align-items: baseline; }
+.fbox .r .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); } .fbox .r .why, .fbox .r .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fbox .more { margin-top: 4px; } .fswitch { font-size: 12.5px; white-space: nowrap; }
+.fswitch select { width: auto; display: inline-block; padding: 2px 6px; margin-left: 4px; font-size: 12.5px; }
+.fleet .fhd { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fleet .facts { display: flex; gap: 6px; } .fleet .facts .btn, .fbox .r .ack, .fbox.recall .bh .btn { font-size: 12px; padding: 2px 8px; }
+.fbox .r { grid-template-columns: 12px minmax(10em, 22em) 1fr auto auto; }
+.fbox .r.over .who, .fbox .r.over .why { opacity: .75; } .fbox .r .clr { font-weight: 700; color: var(--text); }
+.fbox.recall { border-color: var(--border); } .fbox.recall .bh { justify-content: space-between; }
+/* the Agent Alert System in the flow's left column (initech, Nov 4): wider column, each entry on two lines */
+.flow.fleet-on, .fheads.fleet-on { grid-template-columns: minmax(300px, 1.7fr) minmax(170px, 210px) minmax(210px, 1fr); }
+.flow.fleet-on .fleet { margin: 0; } .flow.fleet-on .fbox.recall { max-height: 240px; overflow-y: auto; } .flow.fleet-on .fbox:last-child { margin-bottom: 0; }
+/* one compact line per entry (the initech's round 2): dot, name, short reason, time, Acknowledge; the full sentence on hover */
+.flow.fleet-on .fbox .r { grid-template-columns: 12px minmax(0, 1fr) auto auto auto; align-items: center; }
+.flow.fleet-on .fbox .r .why { font-size: 12.5px; color: var(--text-2); white-space: nowrap; }
+.fbox .r .tm { font-variant-numeric: tabular-nums; font-size: 12px; } .fbox .r.recalled { opacity: .8; } .fbox .r .ackd { font-size: 12px; }
+.fleet .frecall { font-size: 12.5px; margin: 0 0 6px; } .fleet .frecall .btn { font-size: 12px; padding: 1px 8px; }
+.fbox.green .gl { font-size: 12.5px; font-weight: 400; }   /* on the heading's line (layout pass), wrapping under it when narrow */
+/* priority (initech, Nov 4: "info at a glance, in the correct order, by priority, and easily readable"): what needs action
+   is big and on top, the rest one quiet line */
+.flow.fleet-on .fleet .fhd { font-size: 14px; }
+.fbox .bh .bhb { margin-left: auto; display: flex; gap: 6px; } .fbox .bh .bhb .btn { font-size: 12px; padding: 2px 8px; font-weight: 400; }
+.flow.fleet-on .fbox .r { padding: 1px 0; } .flow.fleet-on .fbox .r .why { line-height: 1.3; }
+.flow.fleet-on .fbox.red .bh, .flow.fleet-on .fbox.yellow .bh { font-size: 18px; align-items: center; }
+.flow.fleet-on .fbox.red .bh .muted, .flow.fleet-on .fbox.yellow .bh .muted { font-size: 12.5px; }
+.flow.fleet-on .fbox.green { padding: 5px 10px; } .flow.fleet-on .fbox.green .bh { font-size: 14px; flex-wrap: wrap; column-gap: 10px; }
+.flow.fleet-on .fbox.green .bh .muted { font-size: 12.5px; }
+@media (max-width: 640px) { .fbox .r { grid-template-columns: 12px 1fr auto; } .fbox .r .why { grid-column: 2 / -1; } }
+.flog { margin-top: 10px; font-size: 12.5px; } .flog .hd { color: var(--text); font-weight: 700; margin-bottom: 2px; }
+.flog .hd button { border: 0; background: none; padding: 0 2px; margin-left: 8px; cursor: pointer; font-size: 12.5px;
+  font-weight: 400; color: var(--text-2); text-decoration: underline; } .flog .hd button:hover { color: var(--text); }
+.flog .e { display: grid; grid-template-columns: 6.5em 1fr; gap: 8px; padding: 2px 0; border-top: 1px solid var(--border); }
+.flog .e .tm { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.flog .e.q { color: var(--warning-ink); } .flog .e.r { color: var(--critical-ink); } .flog .e.u { color: var(--text); }
+.flog .e span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fheads { display: grid; grid-template-columns: minmax(230px, 1.25fr) minmax(170px, 210px) minmax(210px, 1fr); column-gap: 64px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em;
+  color: var(--text-2); margin: 8px 0 2px; }
+.fheads span:nth-child(2) { text-align: center; } .fheads .lc { text-transform: none; letter-spacing: 0; }
+.fconn .pill.own { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) { .fheads { display: none; } }
+.frow .st .q { color: var(--warning-ink); font-weight: 600; }
+.warden { position: relative; text-align: center; padding: 12px 8px; border-radius: 12px; background: var(--surface-2);
+          border: 2px solid var(--good); transition: border-color .25s; }
+.warden.off { border-color: var(--neutral-bar); }
+.warden.fl-warn { border-color: var(--warning); } .warden.fl-block { border-color: var(--critical); }
+.warden .t { font-weight: 650; font-size: 13.5px; }
+.warden .l { font-size: 12px; color: var(--text-2); }
+.warden .sv { font-size: 12.5px; color: var(--good-ink); font-weight: 600; margin-top: 4px; }
+/* what a refused request would have cost, over the Gorilla Warden box: on a solid label, fully visible for most of its
+   time (the initech's load review, note 13b: faint floating text), in a slot of its own above the box: it rose out of the box's
+   top into the "GORILLA WARDEN" column title (initech, Nov 12 evening: never over any text), so it no longer rises */
+.fpopslot { position: relative; padding-top: 24px; }
+#f-pops { position: absolute; left: 0; right: 0; top: 0; height: 24px; z-index: 2; }
+.pop { position: absolute; left: 50%; top: 1px; transform: translateX(-50%); font-weight: 650; font-size: 13px; line-height: 18px;
+       white-space: nowrap; animation: popup 2.6s ease-out forwards; pointer-events: none; background: var(--surface);
+       border: 1px solid currentColor; border-radius: 999px; padding: 1px 8px; box-shadow: 0 1px 4px rgba(0,0,0,.18); }
+@keyframes popup { 0% { opacity: 0; transform: translate(-50%, 3px); } 10%, 75% { opacity: 1; transform: translate(-50%, 0); }
+                   100% { opacity: 0; transform: translate(-50%, 0); } }
+.fconn { padding: 8px 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; }
+.fconn .nm { font-weight: 600; font-size: 13px; display: flex; justify-content: space-between; gap: 6px; }
+.fconn .nm .pill { font-weight: 500; font-size: 11px; }
+.fconn .bar { margin: 6px 0 4px; height: 6px; }
+.fconn .ln { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-2); }
+.fconn .ln span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.livedot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); display: inline-block; animation: pulse 2s infinite; }
+.livedot.down { background: var(--neutral-bar); animation: none; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+.flegend { color: var(--text-2); font-size: 12px; }
+/* the caution light (beta UI list item 4): a mark as well as a colour, so it never relies on colour alone */
+/* the header's controls (light to Sign out) stay one row: Sign out wrapped alone onto a second line on the initech's screen
+   with "Warning · 5 to acknowledge" (Nov 12; Windows' wider font). The row takes the room the title leaves; when that
+   is short, the light's words shorten (whole on hover), and only a narrow window wraps the row itself */
+.hbar { flex: 1 1 0; min-width: min-content; display: flex; align-items: center; justify-content: flex-end; gap: 16px; }
+.hbar > * { flex: none; white-space: nowrap; }
+.hbar .btn.small { font-size: 12.5px; padding: 4px 8px; margin-left: -6px; }   /* sits with the switch */
+/* a narrower window keeps the sign only (its name on hover and for screen readers), so the light keeps its words */
+@media (max-width: 1400px) { .hbar .btn.small .kl-word { display: none; } }   /* buttons count at their full width, not their longest word */
+/* the label doesn't count toward the row's least width (contain), so the row needs only the buttons and the light's
+   mark: the label shortens down to the mark, and only then does the whole row move under the title. app.js sets
+   the light's max-width to its whole label, so it never grows past its words */
+.hbar > .light { flex: 1 1 0; min-width: 46px; max-width: 16em; }   /* at least the mark */
+.light .lt { contain: inline-size; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.light { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 999px;
+  padding: 4px 10px; font: inherit; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.light .mark { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%;
+  font-weight: 700; font-size: 12px; color: #fff; background: var(--good); }
+.light.caution .mark { background: var(--warning); color: #0b0b0b; }
+.light.warning .mark { background: var(--critical); border-radius: 3px; }
+.light.caution, .light.warning { animation: blink 1s steps(1) infinite; }
+.light.caution { border-color: var(--warning); } .light.warning { border-color: var(--critical); }
+@keyframes blink { 50% { background: var(--surface-2); } }
+.alert-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
+.alert-facts dt { color: var(--muted); }
+.alert-facts dd { margin: 0; }
+@media (prefers-reduced-motion: reduce) { .livedot, .pop, .light { animation: none; } }
+@media (max-width: 760px) {
+  /* a narrow window (a browser snapped to one side): the header scrolls away instead of covering the page, and
+     the tabs stay on one line that scrolls sideways */
+  header { position: static; }
+  nav { flex-wrap: nowrap; overflow-x: auto; }
+  nav button { flex: none; white-space: nowrap; }
+  .flow, .flow.fleet-on { grid-template-columns: 1fr; row-gap: 12px; }
+  .flow-lanes { display: none; }
+  .warden { justify-self: stretch; }
+}
+dialog { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); max-width: 640px; width: calc(100% - 32px); }
+dialog::backdrop { background: rgba(0,0,0,.35); }
+.center { max-width: 380px; margin: 12vh auto; }
+.hidden { display: none !important; }
+.no-subs .subs-only { display: none !important; }
+.no-subs-note { display: none; } .no-subs .no-subs-note { display: list-item; }   /* only where subscriptions aren't built in (the initech's review 8, note 3) */   /* a build without subscription pass-through (initech, Nov 12 evening) */
+#report-offer { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 10px 20px;
+                background: var(--surface-2); border-bottom: 1px solid var(--border); border-left: 4px solid var(--warning); }
+#update-band { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 10px 20px;
+               background: var(--surface-2); border-bottom: 1px solid var(--border); border-left: 4px solid var(--accent); }
+#update-band.hidden { display: none; }
+#update-band #ub-text { flex: 1 1 420px; }
+/* on a short screen (main's top padding is 6px there) a band would touch the tiles below it: the 1280x800 gap
+   (initech, Nov 19, at 1366x610) */
+@media (max-height: 780px) { #update-band:not(.hidden) ~ main, #report-offer:not(.hidden) ~ main { padding-top: 10px; } }
+#offline { position: sticky; top: 0; z-index: 50; padding: 10px 16px; background: var(--critical); color: #fff; font-weight: 600; text-align: center; }
+#exposed { padding: 8px 16px; background: #8a5a00; color: #fff; font-weight: 600; text-align: center; font-size: 13px; }
+.list > .card { margin-bottom: 12px; }
+/* Active AI Agents (the initech's spec, Nov 12): a summary strip and one line per agent, no cards. The status dot (red, amber,
+   green) is the only status colour on a line; the agent's own colour is the small square by its name */
+main:has(> #v-agents:not(.hidden)) { max-width: 1400px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.agents-sum { padding: 8px 14px; margin-bottom: 10px; font-size: 13px; display: grid; gap: 3px; }
+.agents-sum .srow { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; min-width: 0; }
+.agents-sum .lbl { color: var(--text-2); font-weight: 600; }
+.agents-sum .it { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sdot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: -1px; margin-right: 5px; background: var(--good); }
+.sdot.red { background: var(--critical); } .sdot.yellow { background: var(--warning); }
+.sdot.off, .sdot.grey { background: none; box-shadow: inset 0 0 0 2px var(--muted); } .sdot.idle { background: var(--neutral-bar); }
+#agents { padding: 0 6px 4px; max-height: calc(100vh - 212px); overflow: auto; }
+#agents-filter { padding: 8px 14px; }   /* a summary line's landing: its heading sits in the same screen, the list a little shorter */
+#agents-filter:not(.hidden) + #agents { max-height: calc(100vh - 276px); }
+.alist { table-layout: fixed; min-width: 1180px; font-size: 13px; }
+.alist td.acts { overflow: visible; }
+.alist details.rowmenu { position: relative; display: inline-block; }
+.alist details.rowmenu > summary { list-style: none; cursor: pointer; padding: 0 8px; border-radius: 6px; font-size: 18px; line-height: 24px; }
+.alist details.rowmenu > summary::-webkit-details-marker { display: none; }
+.alist details.rowmenu > summary:hover, .alist details.rowmenu[open] > summary { background: var(--surface-2, color-mix(in srgb, var(--text) 8%, transparent)); }
+.alist details.rowmenu .menu { position: fixed; z-index: 60; display: flex; flex-direction: column; align-items: stretch;
+  min-width: 150px; padding: 6px; background: var(--surface); border: 1px solid var(--border, #ccc); border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.18); }
+.alist details.rowmenu .menu .lnk { text-align: left; padding: 6px 10px; border-radius: 6px; white-space: nowrap; margin-left: 0; }   /* Delete in line (initech, Nov 17) */
+.alist details.rowmenu .menu .lnk:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.alist th, .alist td { padding: 4px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.alist thead th { position: sticky; top: 0; z-index: 1; background: var(--surface); padding: 6px 6px 4px; }
+/* The initech's review 5b, note 4: every title left-justified over its data (numbers too; "Limit" sat right of its values, under
+   "Today"), and subdued lines between columns like the row lines */
+.alist th, .alist td.num, .alist th.num .th-sort { text-align: left; }
+.alist th + th, .alist tbody tr:not(.stopln) td + td { border-left: 1px solid var(--grid); }
+.alist tbody tr:hover { background: var(--surface-2); }
+/* The initech's 0.6.2 install test, note 8: the Agent column no wider than names need; Model takes the rest, Today shows a tiny
+   amount in full ($0.000089) */
+.alist .c-st { width: 128px; } .alist .c-nm { width: 170px; } .alist .c-cn { width: 124px; } .alist .c-sp { width: 96px; }
+.alist .c-lm { width: 92px; } .alist .c-pc { width: 92px; } .alist .c-ln { width: 132px; } .alist .c-la { width: 94px; }
+.alist .c-ac { width: 40px; } .alist .c-set { width: 82px; }
+.alist td.set .btn { padding: 2px 10px; font-size: 12.5px; }
+.alist td.st .st-ico { margin-right: 5px; font-size: 13px; } .alist td.st .st-ico.red { color: var(--critical-ink); }
+.alist td.st .st-ico.yellow { color: var(--warning-ink); } .alist td.st .st-ico:not(.red):not(.yellow) { color: var(--warning-ink); }
+/* the status in words and colour (the initech's walkthrough note 3): green only on an agent running normally */
+.alist td.st { font-size: 12.5px; font-weight: 600; } .alist td.st .sdot { margin-right: 6px; }
+.alist td.st.red { color: var(--critical-ink); } .alist td.st.yellow { color: var(--warning-ink); }
+.alist td.st.green { color: var(--good-ink); font-weight: 400; } .alist td.st.grey, .alist td.st.idle { color: var(--muted); font-weight: 400; }
+.alist td.ln { font-size: 12.5px; } .alist .act { font-weight: 600; } .alist .act.ok { color: var(--good-ink); }
+/* an Agent Alert System entry's agent (walkthrough note 7) */
+.alist tbody tr.hl { background: color-mix(in srgb, var(--accent) 16%, var(--surface)); box-shadow: inset 3px 0 0 var(--accent); }
+#agents-filter .grp.red { color: var(--critical-ink); } #agents-filter .grp.yellow { color: var(--warning-ink); }
+#agents-filter .grp.green { color: var(--good-ink); } #agents-filter .grp.grey, #agents-filter .grp.idle { color: var(--muted); }
+.alist .sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: 0; }
+.alist tr.off .nm, .alist tr.off td:nth-child(3), .alist tr.off td:nth-child(4) { color: var(--muted); }
+/* a stopped agent's stop line under its line (initech, Nov 12: Resume and Release) */
+.alist tr.stopln td { padding: 0 6px 5px 22px; font-size: 12.5px; color: var(--critical-ink); border-top: 0; }
+.alist tr.stopln .sl { font-weight: 600; } .alist tr.stopln .stopbtn { margin-left: 10px; }
+.alist tr.stopln .sh { margin-left: 8px; font-size: 12px; }
+.alist tr.cautln td { color: var(--warning-ink); }
+#events tr.ev-red .evw { color: var(--critical-ink); } #events tr.ev-amber .evw { color: var(--warning-ink); } #events tr.ev-user .evw { color: var(--muted); }
+.stopbtn { font-size: 12px; padding: 2px 8px; font-weight: 600; }
+.fbox .r .fr { display: inline-flex; gap: 6px; align-items: center; justify-content: flex-end; }
+.flow.fleet-on .fbox .r.stp { grid-template-columns: 12px minmax(4em, max-content) minmax(0, 1fr) auto auto; }
+#resume-value { margin: 0 6px 0 2px; }
+#resume-err:not([hidden]) { padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--warning) 14%, var(--surface-2)); }
+/* The initech's load review 4 (Nov 13) */
+/* note 6: two small buttons beside "View", the shown one pressed */
+.fswitch .vbtn { font-size: 12px; padding: 2px 9px; margin-left: 4px; font-weight: 600; }
+.fswitch .vbtn[aria-pressed="true"] { background: var(--text); color: var(--surface); border-color: var(--text); }
+/* note 7a: a tile per group, a round number badge and a label; pressed: only that group's box, opened */
+.agtiles { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+.agtile { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 3px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface); color: var(--text); font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; white-space: nowrap; }
+.agtile:hover { border-color: var(--c); }
+.agtile .fbadge { min-width: 25px; height: 25px; padding: 0 6px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; background: var(--c); color: #fff; }
+.agtile.red { --c: var(--critical); } .agtile.green { --c: var(--good); }
+.agtile.yellow { --c: var(--warning); } .agtile.yellow .fbadge { color: #1d1b16; }
+.agtile.idle { --c: var(--neutral-bar); }
+.agtile.grey { --c: var(--muted); color: var(--text-2); } .agtile.grey .fbadge { background: none; color: var(--text-2); box-shadow: inset 0 0 0 2px var(--muted); }
+.agtile[aria-pressed="true"] { border-color: var(--c); box-shadow: inset 0 0 0 1px var(--c); background: color-mix(in srgb, var(--c) 12%, var(--surface)); }
+/* note 7b: the idle and not-connected boxes, grey; their headings like the green one */
+.fbox.idle { border-color: var(--neutral-bar); } .fbox.idle .bh { color: var(--text-2); }
+.fbox.grey { border-color: var(--muted); opacity: .9; } .fbox.grey .bh { color: var(--muted); }
+.flow.fleet-on .fbox.idle, .flow.fleet-on .fbox.grey { padding: 5px 10px; }
+.flow.fleet-on .fbox.idle .bh, .flow.fleet-on .fbox.grey .bh { font-size: 14px; }
+.fbox .bh .bsub { font-weight: 400; }
+.fbox .r.fload { display: block; padding: 4px 0; }
+/* note 8: an entry's status is never cut; the name gives way (its middle shortened, the full name on hover) */
+/* two lines per entry (self-check 4 at 1280x800: one line left "acme/s…"): the name whole on top, the status whole
+   under it; the time and the buttons beside both */
+.flow.fleet-on .fbox .r, .flow.fleet-on .fbox .r.stp { grid-template-columns: 12px minmax(0, 1fr) auto auto;
+  grid-template-areas: "dot who tm fr" "dot why tm fr"; row-gap: 0; align-items: center; padding: 2px 0; }
+.flow.fleet-on .fbox .r .dot { grid-area: dot; align-self: start; margin-top: 5px; } .flow.fleet-on .fbox .r .who { grid-area: who; }
+.flow.fleet-on .fbox .r .why { grid-area: why; font-size: 12px; line-height: 1.25; } .flow.fleet-on .fbox .r .tm { grid-area: tm; }
+.flow.fleet-on .fbox .r .fr { grid-area: fr; }
+.fbox .bh .bt { white-space: nowrap; } .fbox .bh { flex-wrap: wrap; row-gap: 0; }
+.flow.fleet-on .fbox .r .why, .flow.fleet-on .fbox .r .why .lnk.fl { overflow: visible; text-overflow: clip; white-space: normal; max-width: none; }
+.flow.fleet-on .fbox .r .who { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.flow.fleet-on .fleet, .flow.fleet-on .fbox { min-width: 0; }
+.gdot { display: inline-block; width: 11px; height: 11px; border-radius: 50%; vertical-align: -1px; }
+.gdot.idle { background: var(--neutral-bar); } .gdot.grey { box-shadow: inset 0 0 0 2px var(--muted); }
+#f-callout.crit { cursor: pointer; }
+/* note 1: a caution line in the Agents view stands out: brighter amber, its status bold, a bigger ⚠ */
+.frow.p-warn { background: color-mix(in srgb, var(--warning) 30%, var(--surface-2)); box-shadow: inset 4px 0 0 var(--warning); }
+.frow.p-warn .st { font-weight: 700; color: var(--text); font-size: 12.5px; }
+.frow .st .wico { font-size: 16px; line-height: 1; vertical-align: -2px; color: var(--warning-ink); }
+/* note 5: the Summary tile: the tile, or only its warnings / only its cautions */
+#v-dashboard .tile.alerts { cursor: default; }
+#v-dashboard .tile.alerts .tmain { display: block; width: 100%; border: 0; background: none; padding: 0; margin: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+#v-dashboard .tile.alerts .tmain .label, #v-dashboard .tile.alerts .tmain .value { display: block; }
+#v-dashboard .tile.alerts .note button { border: 0; background: none; padding: 0; font: inherit; cursor: pointer; }
+#v-dashboard .tile.alerts .note button:hover, #v-dashboard .tile.alerts .tmain:hover .label { text-decoration: underline; }
+/* note 3: the badge's alerts, one at a time */
+.stepbtns { gap: 8px; margin-top: 12px; } .stepact { margin-top: 6px; }
+.alist td.near { color: var(--warning-ink); font-weight: 600; } .alist td.over { color: var(--critical-ink); font-weight: 600; }
+.th-sort { border: 0; background: none; padding: 0; cursor: pointer; font-weight: 600; color: inherit; font-size: 12.5px; }
+.th-sort .arr { margin-left: 3px; font-size: 10px; }
+th.num .th-sort { text-align: right; }
+.lnk { border: 0; background: none; padding: 1px 4px; cursor: pointer; font-size: 12.5px; color: var(--accent); }
+.lnk:hover { text-decoration: underline; }
+.lnk.name { color: var(--text); font-weight: 600; font-size: 13px; padding: 0; max-width: calc(100% - 14px); overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.lnk.danger { color: var(--critical-ink); margin-left: 14px; }   /* Delete set apart from the others */
+.lnk.gap { visibility: hidden; cursor: default; }
+:root[data-theme="dark"] .lnk:not(.name):not(.danger):not(.fl) { color: #6ea8f0; }
+@media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) .lnk:not(.name):not(.danger):not(.fl) { color: #6ea8f0; } }
+.warn-ico { color: var(--warning-ink); cursor: help; font-size: 14px; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 13px; }
+.kv dt { color: var(--text-2); } .kv dd { margin: 0; }
+details summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
+.btn[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
+/* Add an agent: the five steps in one line (initech, Nov 10 flight note 14) */
+.steps { display: flex; gap: 6px; flex-wrap: wrap; list-style: none; padding: 0; margin: 0 0 6px; font-size: 12.5px; color: var(--text-2); }
+.steps li { padding: 2px 8px; border-radius: 10px; border: 1px solid var(--border); }
+.steps li[aria-current="step"] { color: var(--text); font-weight: 600; border-color: var(--text); }
+.steps li.done { opacity: .7; }
+.explain > div { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 13.5px; }
+details.card > summary { font-size: 13.5px; }
+.form .wide { grid-column: 1 / -1; }
+#conn-adv[open] { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+#conn-adv > summary { grid-column: 1 / -1; }
+</style>
+</head>
+<body>
+<!-- Known limits before the Dashboard, at the first sign-in and after an update changes them (the initech's review 8, note 2) -->
+<div id="known-gate" class="hidden" role="main" aria-labelledby="kg-title">
+  <div class="card">
+    <h2 id="kg-title" style="margin:0">Known limits</h2>
+    <p class="sub" id="kg-sub" style="margin:6px 0 0">Before you start: what Gorilla Warden can and can't do.</p>
+    <div id="kg-changed" class="hidden" role="note"></div>
+    <ul class="known-list" id="kg-list"></ul>
+    <div class="row" style="margin-top:14px"><span class="spacer"></span><button class="btn primary" id="kg-ok">I understand</button></div>
+    <p class="err" id="kg-err" role="alert"></p>
+  </div>
+</div>
+<div id="auth" class="center hidden" role="main">
+  <div class="card">
+    <h2 id="auth-title">Sign in</h2>
+    <p class="sub" id="auth-sub">Enter the Gorilla Warden admin password.</p>
+    <form id="auth-form" class="grid">
+      <p class="muted hidden" id="auth-hint" style="margin:0;font-size:13px"></p>
+      <label class="f hidden" id="auth-code-wrap">Setup link or code <input type="text" id="auth-code" autocomplete="off" spellcheck="false"></label>
+      <label class="f"><span id="auth-pw-label">Password</span> <input type="password" id="auth-pw" autocomplete="current-password" required></label>
+      <div class="muted hidden" id="auth-pw-hint" aria-live="polite" style="font-size:12.5px"></div>
+      <label class="f hidden" id="auth-pw2-wrap">Repeat password <input type="password" id="auth-pw2" autocomplete="new-password"></label>
+      <label class="f"><span><input type="checkbox" id="auth-show"> Show password</span></label>
+      <button class="btn primary" type="submit">Continue</button>
+      <div class="err" id="auth-err" role="alert"></div>
+    </form>
+    <details id="auth-forgot" style="margin:12px 0 0">
+      <summary>Forgot your password?</summary>
+      <div style="font-size:13px;line-height:1.5;margin-top:8px">
+        <p style="margin:0 0 8px">For safety, only this computer's administrator can reset it, not this page or a program on your account (such as an agent Gorilla Warden stopped).</p>
+        <p style="margin:0 0 4px">On the computer where Gorilla Warden is installed:</p>
+        <p style="margin:0"><b>Windows</b></p>
+        <ol class="mac-steps"><li>Open the Start menu.</li><li>Choose <b>Gorilla Warden – Reset password</b>.</li><li>Click <b>Yes</b>.</li><li>Open the new setup link it gives you and choose a new password.</li></ol>
+        <p style="margin:0"><b>Mac</b></p>
+        <ol class="mac-steps"><li>Click the ape icon in the menu bar.</li><li>Choose <b>Set dashboard password</b>.</li><li>Enter your Mac's password when asked, then choose a new dashboard password.</li></ol>
+        <p style="margin:0"><b>Linux</b></p>
+        <ol class="mac-steps"><li>Open a terminal.</li><li>Paste the command under Advanced below and press Enter.</li><li>Type your computer password when asked.</li><li>Open the new setup link it prints and choose a new password.</li></ol>
+        <p class="mac-then">Your agents, keys, limits and history stay as they are. Every browser is signed out. The reset is recorded in Limit events, so you can see that it happened.</p>
+        <p class="mac-adv">Advanced, Linux:</p><code class="mac-cmd"><span>sudo</span> <span>~/.local/bin/gorilla-warden</span> <span>admin</span> <span>reset-password</span></code>
+        <p class="mac-adv">Advanced, Linux installed from the .deb:</p><code class="mac-cmd"><span>sudo</span> <span>gorilla-warden</span> <span>admin</span> <span>reset-password</span></code>
+        <p class="mac-adv">Advanced, Mac, in Terminal:</p><code class="mac-cmd"><span>sudo</span> <span>/Library/GorillaWarden/app/gorilla-warden</span> <span>admin</span> <span>reset-password</span></code>
+        <p class="mac-adv">Advanced, from the zip folder (no installer), in that folder:</p><code class="mac-cmd"><span>sudo</span> <span>./start.sh</span> <span>admin</span> <span>reset-password</span></code>
+        <p class="mac-adv">Advanced, Windows zip folder, in a Command Prompt opened as administrator:</p><code class="mac-cmd"><span>start.bat</span> <span>admin</span> <span>reset-password</span></code>
+      </div>
+    </details>
+    <p class="muted" style="margin:12px 0 0;font-size:12.5px">Need help? Ask in <a href="https://github.com/flaming-ape/gorilla-warden/issues" target="_blank" rel="noopener noreferrer">GitHub issues</a> (free community help), or email <a href="mailto:support@flamingape.ai">support@flamingape.ai</a> to report a problem.</p>
+    <p class="muted hidden" id="auth-scope" style="margin:12px 0 0;font-size:12.5px">Gorilla Warden works with agents running on the same computer it's installed on. It doesn't see AI used in a web browser or phone app (claude.ai, ChatGPT, Grok), agents on other computers or in the cloud, or programs that send requests directly to a provider without going through Gorilla Warden.</p>
+  </div>
+</div>
+
+<div id="offline" class="hidden" role="alert"></div>
+<div id="exposed" class="hidden" role="alert"></div>
+<div id="app" class="hidden">
+<header>
+  <h1><img class="brand" src="/flaming-ape-head.png" alt="" width="22" height="22">Gorilla Warden <span class="plan-sep" aria-hidden="true">–</span> <span class="plan-badge" id="plan-badge">Plan: Free</span><span class="app-version hidden" id="app-version"></span></h1>
+  <nav>
+    <button data-view="dashboard" aria-current="page">Dashboard</button>
+    <button data-view="usage">Usage</button>
+    <button data-view="limits">Limits</button>
+    <button data-view="events">Limit events</button>
+    <button data-view="agents">Active AI Agents</button>
+    <button data-view="providers">Add/Remove Provider</button>
+    <button data-view="connections">Add/Remove AI Agent</button>
+    <button data-view="settings">Settings</button>
+    <button data-view="team">Paid Tier Tools (In Development)</button>
+  </nav>
+  <div class="hbar">   <!-- one row, never broken: when short of room the light's words shorten first -->
+    <button class="light ok" id="light" title="No new alerts"><span class="mark" aria-hidden="true">✓</span> All clear</button>
+    <button class="switch" id="mode" role="switch" aria-checked="true" title="Armed: Gorilla Warden stops any agent that hits a limit or gets stuck in a loop. Disarmed: Gorilla Warden keeps watching, counting and alerting, but stops nothing.">
+      <span class="knob"></span><span id="mode-label">Armed · Protection Enabled</span>
+    </button>
+    <!-- The initech's walkthrough note 14: next to the switch, the limits of what it does (Settings, Known limits) -->
+    <button class="btn small" id="known-limits" aria-label="Known limits" title="Known limits: what Gorilla Warden can and can't do (Settings, Known limits)"><span aria-hidden="true">ⓘ</span><span class="kl-word"> Known limits</span></button>
+    <button class="btn" id="report" title="Make a bug report you can read and edit, then send it from your mail program or save it">Report a bug</button>
+    <span class="acct">
+      <button class="btn" id="logout">Sign out</button>
+      <a class="support-link hidden" id="support-link" href="https://buymeacoffee.com/flamingapellc" target="_blank" rel="noopener noreferrer" title="Gorilla Warden is free; if it helps you, you can support its work (opens buymeacoffee.com)"><svg class="cup" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false"><path d="M5 1.6c-.8.9.8 1.6 0 2.6M8 1.6c-.8.9.8 1.6 0 2.6" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/><path d="M2 6h9v3.5A3.5 3.5 0 0 1 7.5 13h-2A3.5 3.5 0 0 1 2 9.5z" fill="#b5651d"/><path d="M11 7.3h1.1a1.75 1.75 0 0 1 0 3.5h-1.5" fill="none" stroke="#b5651d" stroke-width="1.4"/><path d="M1.2 14.6h11.6" stroke="#b5651d" stroke-width="1.2" stroke-linecap="round"/></svg>Support Gorilla Warden</a>
+    </span>
+  </div>
+</header>
+<div id="report-offer" class="hidden" role="status"><span id="ro-text"></span><span class="spacer"></span>
+  <button class="btn primary" id="ro-yes">Make a report</button><button class="btn" id="ro-no">No thanks</button></div>
+<!-- a new version on offer (initech, Nov 18: updates are optional; the user picks the moment; his words Nov 19, waiting for his OK on the screenshot) -->
+<div id="update-band" class="hidden" role="status"><span id="ub-text"></span><span class="spacer"></span>
+  <button class="btn primary" id="ub-now">Update now</button><button class="btn" id="ub-later">Later</button>
+  <span id="ub-note" class="muted"></span></div>
+<main>
+  <!-- DASHBOARD -->
+  <section id="v-dashboard">
+    <div class="card hidden" style="margin-bottom:14px" id="waiting-card"></div>
+    <div class="grid tiles" id="dash-tiles"><div id="tiles" style="display:contents"></div><div id="f-tiles" style="display:contents"></div></div>
+    <div class="card" style="margin-bottom:14px">
+      <div class="flow-head"><h2 style="margin:0">Live data flow</h2>
+        <span class="livedot" id="f-live" aria-hidden="true"></span><span class="muted" id="f-live-label" style="font-size:12.5px">Live</span>
+        <span id="f-adm" hidden style="font-size:12.5px;color:var(--warning-ink);margin-left:10px"></span>
+        <span id="f-store" hidden style="font-size:12.5px;color:var(--critical-ink);margin-left:10px"></span>
+        <span class="spacer"></span>
+        <span class="fswitch muted" id="f-fleet-switch" role="group" aria-label="View">View <button type="button" class="btn vbtn" data-fleet-mode="agents" aria-pressed="true">Agents</button><button type="button" class="btn vbtn" data-fleet-mode="aas" aria-pressed="false">Agent Alert System</button></span>
+        <span class="fswitch muted" id="f-fleet-hint" hidden>Alert view (over 10 agents) · <button type="button" class="lnk" data-go-agents>See every agent on Active AI Agents</button></span>
+        <div class="fcallout" id="f-callout" role="status" hidden></div>
+        <span class="flegend" title="Every spark is a real request through Gorilla Warden. When agents are quiet, this is quiet.">Each spark is a request (to the right) or its answer (back left): <span style="color:var(--good-ink)">━ normal</span> &nbsp;<span style="color:var(--warning-ink)">━ warned or queued</span> &nbsp;<span style="color:var(--critical-ink)">━ blocked / stopped</span></span></div>
+      <div class="fheads" aria-hidden="true"><span id="f-heads-agents">Your agents</span><span>Gorilla Warden</span><span>AI providers <span class="lc">(who answers and bills you)</span></span></div>
+      <div class="flow" id="flow">
+        <svg class="flow-lanes" id="f-svg" aria-hidden="true"></svg>
+        <div class="fcol" id="f-agents"></div>
+        <div class="fcol"><div class="fpopslot"><div id="f-pops" aria-hidden="true"></div>
+          <div class="warden" id="f-warden"></div></div></div>
+        <div class="fcol" id="f-conns"></div>
+      </div>
+      <div class="flog" id="f-log"></div>
+    </div>
+  </section>
+
+  <!-- USAGE (the initech's round 2: its own tab, one pane) -->
+  <section id="v-usage" class="hidden">
+    <div class="grid two" style="margin-bottom:14px">
+      <div class="card">
+        <div class="row"><h2 style="margin:0">Tokens per minute, by agent</h2><span class="spacer"></span><span class="muted" id="tok-mode" style="font-size:12.5px"></span></div>
+        <p class="sub">Last 60 minutes, updates every few seconds. Tokens are the pieces of text AI providers count and bill (roughly ¾ of a word each).</p>
+        <div class="legend" id="tok-legend"></div>
+        <div class="chart-wrap" id="tok-chart"></div>
+        <details id="tok-details"><summary>Show as table</summary><div id="tok-table" class="pane-scroll"></div></details>
+      </div>
+      <div class="card">
+        <h2>Requests per minute</h2>
+        <p class="sub">Last 60 minutes. Blocked requests never reached the provider.</p>
+        <div class="legend" id="req-legend"></div>
+        <div class="chart-wrap" id="req-chart"></div>
+        <details><summary>Show as table</summary><div id="req-table" class="pane-scroll"></div></details>
+      </div>
+    </div>
+    <div class="grid two" style="margin-bottom:14px;position:relative">
+    <div class="card" id="savings-card">
+      <div class="row"><h2 style="margin:0">Savings (est.)</h2><span class="spacer"></span>
+        <span role="group" aria-label="Period">
+          <button class="btn" data-sv="1" aria-pressed="true">24 hours</button>
+          <button class="btn" data-sv="7" aria-pressed="false">7 days</button>
+          <button class="btn" data-sv="30" aria-pressed="false">30 days</button></span></div>
+      <p class="sub">What Gorilla Warden saved on requests paid with an API key, by how it saved it. Estimated from Gorilla Warden's list of provider prices.</p>
+      <div id="savings"></div>
+    </div>
+    <div class="card"><div class="fhours" id="f-hours" style="margin-top:0"></div></div>
+    </div>
+    <!-- one button that opens the options (the initech's Nov 10 flight note 12); dates are this computer's days (note 13) -->
+    <div class="export-wrap row" style="margin:14px 0 0;gap:10px">
+      <button class="btn" id="export-open" aria-expanded="false" aria-controls="export-panel">Download usage</button>
+      <span class="err" id="export-err"></span>
+      <div id="export-panel" class="card hidden" role="group" aria-label="Download usage">
+        <p class="muted" style="margin:0 0 8px">A spreadsheet (CSV): one line per request, numbers only; not an audit trail.</p>
+        <p style="margin:0 0 8px"><a href="#" role="button" data-export="1">Last day</a> ·
+          <a href="#" role="button" data-export="30">last 30 days</a> ·
+          <a href="#" role="button" data-export="90">last 90 days</a></p>
+        <form id="export-form" class="row" style="gap:8px;flex-wrap:wrap" aria-label="Download usage for one agent or dates">
+          <label class="muted">Agent <select id="export-agent"><option value="">all agents</option></select></label>
+          <label class="muted">From <input type="date" id="export-from"></label>
+          <label class="muted">to <input type="date" id="export-to"></label>
+          <span class="muted">(this computer's dates; empty = no limit)</span>
+          <button class="btn primary" type="submit">Download</button></form>
+      </div>
+    </div>
+  </section>
+
+  <!-- LIMITS -->
+  <section id="v-limits" class="hidden">
+    <div class="subtabs" role="tablist" aria-label="Limits">
+      <button role="tab" data-limits-tab="agents" aria-selected="true">Each agent</button>
+      <button role="tab" data-limits-tab="all">Limits for all agents</button>
+    </div>
+    <div class="card hidden" data-limits="all" role="tabpanel">
+      <h2>Limits for all agents</h2>
+      <p class="sub">A program can start helper agents, or be copied under a new name. These limits catch them: the total counts every agent on this computer, and agent names Gorilla Warden doesn't know get the limits below instead of none. Leave a field empty for no limit.</p>
+      <form id="all-limits-form" class="form">
+        <label class="f">Total for all agents: max $ / 24 h <input type="number" name="total_usd_per_day" min="0" step="0.01"></label>
+        <label class="f">Total for all agents: max tokens / 24 h <input type="number" name="total_tokens_per_day" min="1"></label>
+        <label class="f">Unknown agent names: when a limit is reached
+          <select name="on_limit"><option value="block" selected>Stop the agent and warn me</option><option value="warn">Just warn me, don't stop the agent</option></select></label>
+        <p class="muted limit-note" style="font-size:12.5px">Before a request is sent, a stop limit sets aside room for its longest possible answer and refuses the request if that wouldn&#39;t fit. It can still be passed when the provider counts more than estimated, for example a large attached document. <i>Just warn me</i> never stops a request, so usage can go past the limit.</p>
+        <label class="f">Unknown agent names: max $ / 24 h each <input type="number" name="max_usd_per_day" min="0" step="0.01"></label>
+        <label class="f">Unknown agent names: max tokens / 24 h each <input type="number" name="max_tokens_per_day" min="1"></label>
+        <button class="btn primary" type="submit">Save</button>
+      </form>
+      <p class="muted" style="font-size:12.5px">When the total is reached, each agent does what its own setting says: agents set to block are stopped, the others are warned.</p>
+      <p class="muted loosen-note" style="font-size:12.5px">Changes that loosen protection ask for your dashboard password again. This stops an agent from raising its own limits.</p>
+      <div class="err" id="all-limits-err" role="alert"></div>
+    </div>
+    <div class="card" data-limits="agents" role="tabpanel">
+      <h2>Limits</h2>
+      <p class="sub">Each agent's use against its limits, over the last hour and the last 24 hours (always counted back from now). These are the totals the limits check, so the reset ↺ buttons on the Dashboard don't change them.</p>
+      <div id="meters" class="pane-scroll tall"></div>
+    </div>
+  </section>
+
+  <!-- RECENT LIMIT EVENTS -->
+  <section id="v-events" class="hidden">
+    <div class="card">
+      <div class="row"><h2 style="margin:0">Limit events</h2><span class="spacer"></span>
+        <span id="events-paused" class="muted" role="status" hidden></span>
+        <button class="btn" id="events-pause" aria-pressed="false" title="Freeze the list to look at an entry; Resume brings it up to date">Pause live feed</button>
+        <button class="btn" id="events-mine" aria-pressed="false" title="Only what you did: Resume, Release, Reset All and Acknowledge, last 24 hours">My actions</button></div>
+      <p class="sub">Warnings, blocks and stopped loops from the last 24 hours. Reset All and the ↺ buttons on the Dashboard don't clear this list.</p>
+      <div id="events" class="pane-scroll tall"></div>
+    </div>
+  </section>
+
+  <!-- TEAM (placeholders for the paid team features; nothing here talks to the network) -->
+  <section id="v-team" class="hidden">
+    <div class="subtabs" role="tablist" aria-label="Paid tier tools">
+      <button role="tab" data-team="installs">All installs</button>
+      <button role="tab" data-team="policies">Company-wide rules</button>
+      <button role="tab" data-team="budgets">Company budgets &amp; reports</button>
+      <button role="tab" data-team="history">Admin change history</button>
+      <button role="tab" data-team="alerts">Slack/Teams alerts</button>
+      <button role="tab" data-team="support">Support</button>
+    </div>
+    <div class="card" role="tabpanel">
+      <h2 style="margin:0" id="team-title"></h2>
+      <p id="team-summary"></p>
+      <p class="muted">Paid Tier Version: In Development</p>
+      <a class="btn primary" id="team-interest" target="_blank" rel="noopener noreferrer">Interested? Tell us about your setup</a>
+    </div>
+  </section>
+
+  <!-- ACTIVE AI AGENTS (initech, Nov 10 flight note 14: every agent in one place, worst first; the dashboard's red,
+       amber and green lines land here. Whole-machine limits are on the Limits tab, per-agent ones in the agent's Settings) -->
+  <section id="v-agents" class="hidden">
+    <div class="card agents-sum" id="agents-sum" aria-label="Summary of all agents"></div>
+    <div class="card hidden" id="agents-filter" role="status" style="margin-bottom:10px"></div>
+    <div class="card pane-scroll tall" id="agents"></div>
+  </section>
+
+  <!-- ADD/REMOVE PROVIDER (the initech's no-load review, Nov 12): the provider keys, before the agents that use them -->
+  <section id="v-providers" class="hidden">
+    <p class="sub" id="providers-intro" style="margin:0 0 12px">A provider is the company whose AI does the work and bills your API key, like Anthropic for Claude or OpenAI for ChatGPT. Add your key here first; then connect your agent.</p>
+      <!-- two columns, so the tab fits one screen with several keys (flight note 1): your keys, then adding one -->
+      <div class="grid two" style="align-items:start">
+        <div class="list pane-scroll tall" id="connections"></div>
+    <div class="card">
+      <h2>Add a provider key</h2>
+      <p class="sub">An <b>API key</b> connection stores the key encrypted on this computer; agents never see it.<span id="conn-sub-text"> A <b>subscription</b> connection stores account details only. The agent keeps its own login (for example Claude Code signed in with Pro/Max).</span></p>
+      <form id="conn-form" class="form">
+        <label class="f">Type <select name="kind" id="conn-kind"><option value="api">API key</option><option value="subscription">Subscription</option></select></label>
+        <label class="f">Name <input type="text" name="name" placeholder="e.g. Claude API (work)" required></label>
+        <label class="f">Provider <select name="provider" id="conn-provider"></select></label>
+                <label class="f" id="conn-key-wrap">API key (leave empty for an AI running on this computer, such as Ollama) <input type="password" name="api_key" autocomplete="off"></label>
+        <label class="f hidden" id="conn-plan-wrap">Plan <input type="text" name="plan" placeholder="e.g. Claude Max"></label>
+        <details class="f wide" id="conn-adv"><summary>Show details</summary><label class="f">Server address (base URL) <input type="text" name="base_url" id="conn-url" placeholder="the provider's usual address"></label>
+        <label class="f">Notes <input type="text" name="notes"></label></details>
+        <button class="btn primary" type="submit">Save key</button>
+      </form>
+      <div class="err" id="conn-err" role="alert"></div>
+      <p class="muted" id="key-store" style="margin:10px 0 0"></p>
+      <p class="muted" id="this-machine" style="margin:6px 0 0"></p>
+    </div>
+      </div>
+  </section>
+
+  <!-- ADD/REMOVE AI AGENT (initech, Nov 10 flight notes 14-19): one guided flow with the key step built in; keys, the
+       programs on this computer and removing an agent each on a titled sub-tab -->
+  <section id="v-connections" class="hidden">
+    <div class="subtabs" role="tablist" aria-label="Add or remove an AI agent">
+      <button role="tab" data-add-tab="add" aria-selected="true">Add an agent</button>
+      <button role="tab" data-add-tab="programs">Programs on this computer</button>
+      <button role="tab" data-add-tab="remove">Remove an agent</button>
+    </div>
+    <div data-add="add" role="tabpanel">
+      <div class="card" id="add-flow"></div>
+    <details class="card" id="agent-adv" style="margin-top:14px"><summary>Show details: add an agent with every setting (owner, team, all limits)</summary>
+      <p class="sub" style="margin-top:8px">Each agent gets its own address (and, for API-key connections, its own token). Leave a limit empty for no limit.</p>
+      <form id="agent-form" class="form">
+        <label class="f">Owner (agents with the same owner share its limits) <input type="text" name="tenant" value="default" required></label>
+        <label class="f">Team <input type="text" name="team" value="default"></label>
+        <label class="f">Agent name <input type="text" name="name" placeholder="e.g. hermes" required></label>
+        <label class="f">Provider key <select name="connection_id" id="agent-conn"></select></label>
+        <label class="f">When a limit is reached
+          <select name="on_limit"><option value="block" selected>Stop the agent and warn me</option><option value="warn">Just warn me, don't stop the agent</option></select></label>
+        <p class="muted limit-note" style="font-size:12.5px">Before a request is sent, a stop limit sets aside room for its longest possible answer and refuses the request if that wouldn&#39;t fit. It can still be passed when the provider counts more than estimated, for example a large attached document. <i>Just warn me</i> never stops a request, so usage can go past the limit.</p>
+        <label class="f">Max tokens / hour <input type="number" name="max_tokens_per_hour" min="1"></label>
+        <label class="f">Max tokens / 24 h (rolling) <input type="number" name="max_tokens_per_day" min="1"></label>
+        <label class="f">Max $ / 24 h (rolling) <input type="number" name="max_usd_per_day" min="0" step="0.01"></label>
+        <label class="f">Max tokens per job <input type="number" name="max_job_tokens" min="1"></label>
+        <label class="f">Allowed models (separate with commas; empty = any) <input type="text" name="allowed_models" placeholder="any"></label>
+        <button class="btn primary" type="submit">Add agent</button>
+      </form>
+      <p class="muted loosen-note" style="font-size:12.5px">Changes that loosen protection ask for your dashboard password again. This stops an agent from raising its own limits.</p>
+      <div class="err" id="agent-err" role="alert"></div>
+    </details>
+    </div>
+    <div data-add="programs" role="tabpanel" class="hidden">
+    <div class="card" style="margin-bottom:14px" id="onboard-card">
+      <h2>Programs on this computer</h2>
+      <p class="sub">Gorilla Warden can point these at itself for you. It changes only the address setting, keeps a backup, and Disconnect takes out only what it added. Your sign-in and keys stay where they are.</p>
+      <div id="onboard"></div>
+    </div>
+    </div>
+    <div data-add="remove" role="tabpanel" class="hidden">
+      <div class="card">
+        <h2>Remove an agent</h2>
+        <p class="sub">Removing an agent stops its token at once. Its usage history stays. To stop it for a while instead, use Disconnect on Active AI Agents.</p>
+        <div id="remove-list" class="pane-scroll tall"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SETTINGS (initech, Nov 10: Alerts, Updates and prices, and Usage history, moved from Connections; titled sub-tabs) -->
+  <section id="v-settings" class="hidden">
+    <div class="subtabs" role="tablist" aria-label="Settings">
+      <button role="tab" data-settings-tab="alerts" aria-selected="true">Alerts</button>
+      <button role="tab" data-settings-tab="updates">Updates and prices</button>
+      <button role="tab" data-settings-tab="history">Usage history</button>
+      <button role="tab" data-settings-tab="known">Known limits</button>
+      <button role="tab" data-settings-tab="look">Theme and password</button>
+      <button role="tab" data-settings-tab="subs" class="hidden" id="subs-tab">Subscriptions</button>
+    </div>
+    <div class="card hidden" id="subs-card" data-settings="subs" role="tabpanel">
+      <div class="row"><h2 style="margin:0" id="subs-title">Subscription pass-through</h2><span class="spacer"></span>
+        <button class="switch" id="subs-switch" role="switch" aria-checked="false" aria-labelledby="subs-title"><span class="knob"></span><span id="subs-label">Off</span></button></div>
+      <p class="sub" id="subs-desc" style="margin:8px 0 0">For your own subscription on this computer, for example Claude Code signed in to your Claude plan. Gorilla Warden passes these requests through unchanged and never stores your sign-in; it shows usage, stops loops and applies limits.</p>
+      <p class="noprice hidden" id="subs-risk" role="note" style="margin:8px 0 0"></p>
+      <p class="muted" id="subs-note" style="margin:8px 0 0"></p>
+    </div>
+    <div class="card hidden" id="updates-card" data-settings="updates" role="tabpanel">
+      <div class="row"><h2 style="margin:0">Updates and prices</h2><span class="spacer"></span>
+        <label class="f" style="margin:0">Daily check <select id="updates-choice">
+          <option value="auto">Automatic</option><option value="notify">Tell me</option><option value="off">Don't check</option><option value="none" hidden>Not in this build</option></select></label></div>
+      <p class="sub" style="margin:8px 0 0">Once a day Gorilla Warden downloads one small signed file from GitHub with new versions and current prices. It only downloads: nothing about you, your agents or your usage is ever sent.</p>
+      <p class="muted" id="updates-note" style="margin:8px 0 0"></p>
+      <div class="hidden" id="update-now-row" style="margin-top:8px">
+        <div class="row"><button class="btn primary small" id="update-now">Update now</button><span class="muted" id="update-now-note"></span></div>
+        <!-- Initech, Nov 18: numbered steps under the button -->
+        <ol class="mac-steps" id="update-now-steps"><li>Click <b>Update now</b>.</li><li>When the ape icon (near the clock, or in the Mac menu bar) asks, type this computer's administrator password. Agents may wait a few seconds while it switches over.</li></ol>
+      </div>
+    </div>
+    <div class="card hidden" id="history-card" data-settings="history" role="tabpanel">
+      <div class="row"><h2 style="margin:0">Usage history</h2><span class="spacer"></span>
+        <button class="btn danger" id="history-delete">Delete all history now</button></div>
+      <p class="sub" style="margin:8px 0 0">One line per request: time, agent, model, tokens and cost, never prompts or answers. Kept 90 days by default, then deleted automatically. <b>Delete all history now</b> also deletes saved answers, the optional content log and past alerts. So that it can't reset a limit, it keeps only the last 24 hours' token and dollar totals per agent (numbers only), which expire by themselves. Settings, agents, connections and keys stay.<span class="adv-line" style="display:block">Advanced: keep_days in the settings file.</span></p>
+      <p class="muted" id="history-note" style="margin:8px 0 0"></p>
+      <div class="err" id="history-err" role="alert"></div>
+    </div>
+    <!-- Known limits (initech, Nov 12: approved as drafted, filled in for F-015 fix A and F2; same words as README) -->
+    <!-- out of the header to make room (initech, Nov 12 evening: the Warning pill was cut off) -->
+    <div class="card hidden" id="look-card" data-settings="look" role="tabpanel">
+      <h2>Theme and password</h2>
+      <div class="row" style="margin-top:8px"><button class="btn" id="theme" title="Switch light/dark">Theme</button>
+        <span class="muted">Switch between light and dark.</span></div>
+      <div class="row" style="margin-top:8px"><button class="btn" id="password" title="Change the admin password (signs out every other browser)">Password</button>
+        <span class="muted">Change the admin password. Every other browser signed in to this dashboard is signed out.</span></div>
+    </div>
+    <div class="card hidden" id="known-card" data-settings="known" role="tabpanel">
+      <h2 style="margin:0">Known limits</h2>
+      <ul class="known-list">
+        <li><b>Spend limits.</b> An agent set to <i>Stop</i> is stopped before a request that wouldn't fit in what's left of its limit. Gorilla Warden estimates each request before it sends it, counting the longest answer the agent asked for, and gives back what wasn't used. In our tests with English text and code, spend stayed under the limit. It can go over in three cases:
+          <ul>
+            <li><b>A request that points to a document stored at the provider</b> (a file ID or a link) instead of including it. Gorilla Warden can't see the document's size before sending, so it lets only one such request through at a time until it has seen what the document costs: a limit can be passed by at most one document's cost (two on Linux and Mac, which run two copies of Warden's proxy). After the first answer it knows the size, and the limit holds.</li>
+            <li><b>Text in languages written with many characters per word</b> (for example Chinese, Japanese or Korean) can be counted low before sending. Not measured yet.</li>
+            <li><b>A provider or local server that ignores the answer length</b> the agent asked for.</li>
+          </ul></li>
+        <li><b>“Warn only” limits never stop an agent.</b> They show a warning and let every request through.</li>
+        <!-- Initech, Nov 26 (26c, line 2 in his words) -->
+        <li><b>New agent names get the Limits for all agents.</b> A program can start helper agents or run under a new name. Each new name gets the Limits for all agents (Limits tab). Gorilla Warden sets these for you: a $50-a-day total at setup, and when you add your first agent, new names get that agent's limits. If you clear the limits for new names, they have none of their own; only the total, if it is still set, applies.</li>
+        <!-- audit 2, item 3 (initech, Nov 25: his wording) -->
+        <li><b>The loop stop catches an agent repeating the same tool calls and getting the same results</b> (any result: an error, “pending” or nothing). One call is stopped at its 6th identical result. A cycle of 2 or 3 calls is stopped after 6 turns. A cycle of 4 to 6 calls is stopped after going round twice. It doesn't catch a cycle of 7 or more calls, or an agent trying different things that all fail. Spend limits are the backstop: set one on every agent.<br>An agent waiting on a status that never changes can be stopped too. If that's expected, release it (Active AI Agents → Release) or raise its loop number.<br><small class="muted">Advanced: loop_threshold in gorilla-warden.toml (default 6, for all agents or one agent). Several calls in one turn count as one turn.</small></li>
+        <!-- The initech's review 8, note 3 -->
+        <li class="no-subs-note"><b>Subscriptions: not supported yet.</b> Function awaiting providers' approval. API keys only.</li>
+        <li><b>When Disarmed (Watch only), Gorilla Warden watches and alerts, but doesn't stop, trim or change anything.</b></li>
+        <li><b>Gorilla Warden only sees what is sent through it.</b> It doesn't see <span class="subs-only">subscription sign-ins, </span>desktop apps, AI in a browser or a phone app, agents on other computers, or programs that call a provider directly.</li>
+        <!-- Initech, Nov 26 (26c, line 1 OK as written) -->
+        <li><b>An agent running as you can take a program out of Gorilla Warden.</b> Connecting a program only changes where it sends its requests, in the program's own settings file. An agent can change that back and send requests straight to the provider. A dashboard password can't prevent this. It only works if the program has a real provider key or sign-in, so where you can, give agents a Gorilla Warden agent token instead of the real key.</li>
+        <!-- audit 2, item 6 (initech, Nov 25: OK as written) -->
+        <li><b>On Windows, the protection relies on Windows asking before a program gets administrator rights.</b> If Windows is set to never ask, an agent running on an administrator account could change Gorilla Warden's settings or stop it. To keep Windows asking: Start menu → type <b>UAC</b> → <b>Change User Account Control settings</b> → any setting except <b>Never notify.</b><br><small class="muted">Advanced: User Account Control off, or ConsentPromptBehaviorAdmin = 0 (approve without asking).</small></li>
+        <li><b>On Windows, uninstalling disconnects only your own agents.</b> If other people use this PC and connected agents through Gorilla Warden, each of them should click the Gorilla Warden icon next to the clock → <b>Disconnect all</b> before it is uninstalled. Otherwise their agents keep sending requests to Gorilla Warden after it's gone, and fail.</li>
+        <li><b>Costs are estimates</b> from Gorilla Warden's price table, not the provider's bill. They can differ when a provider changes its prices before the table is updated, or bills something the table doesn't price yet.</li>
+        <li><b>Requests to xAI:</b> Gorilla Warden removes xAI's retired Live Search setting, which xAI now refuses, so grok-cli works. Nothing else in the request changes<span class="subs-only">, and subscription traffic is never touched</span>.</li>
+        <li><b>Updates restart Gorilla Warden.</b> It's down for a second or two (in our tests: under 1 on a Mac and on Linux, about 2 on Windows), or up to 10 seconds if an answer is still coming in. Agents' requests wait or fail during that time, and an answer still in progress is cut off.</li>
+        <li><b>A dashboard sign-in lasts 12 hours,</b> even if the browser or the computer restarts. On a shared computer, click <b>Sign out</b> when you're done.</li>
+      </ul>
+    </div>
+    <div class="card" id="alerts-card" data-settings="alerts" role="tabpanel">
+      <div class="row"><h2 style="margin:0">Alerts</h2><span class="spacer"></span>
+        <button class="switch" id="alerts-switch" role="switch" aria-checked="true"><span class="knob"></span><span id="alerts-label">Desktop notifications on</span></button></div>
+      <p class="sub" style="margin:8px 0 0">A short notice when an agent needs your attention. It names the agent and what happened, never what it was working on. At most one per agent and kind every 10 minutes to an hour.</p>
+      <div class="row" id="alerts-kinds" style="flex-wrap:wrap;gap:14px;margin-top:8px"></div>
+      <p class="muted" id="alerts-note" style="margin:8px 0 0"></p>
+      <!-- the tray icon (the initech's review 8, note 8): red while Armed with a warning not yet acknowledged -->
+      <div class="row" style="margin-top:10px"><span>Tray icon: when a warning comes, the red icon blinks until you acknowledge it. Off: it stays solid red instead.</span><span class="spacer"></span>
+        <button class="switch" id="blink-switch" role="switch" aria-checked="true"><span class="knob"></span><span id="blink-label">Blink on new warnings</span></button></div>
+      <div class="row" style="margin-top:8px"><button class="btn" id="alerts-browser">Also show them in this browser</button></div>
+      <div class="err" id="alerts-err" role="alert"></div>
+      <details id="mail-box" style="margin-top:10px"><summary>Email alerts (through your own mail server)</summary>
+        <p class="muted" style="margin:8px 0">Gorilla Warden sends the same short notices to you by email, through the mail server you enter here, and nowhere else. At most 12 an hour. The password is stored encrypted, like your API keys.</p>
+        <form id="mail-form" class="form">
+          <label class="f"><span><input type="checkbox" name="enabled"> Send alerts by email</span></label>
+          <label class="f">Mail server <input type="text" name="host" placeholder="e.g. smtp.example.com" autocomplete="off"></label>
+          <label class="f">Port <input type="number" name="port" min="1" max="65535" value="587"></label>
+          <label class="f">Encryption <select name="security"><option value="starttls">STARTTLS (usually port 587)</option><option value="ssl">SSL (usually port 465)</option><option value="none">None (only a mail server on this computer)</option></select></label>
+          <label class="f">User name <input type="text" name="user" autocomplete="off"></label>
+          <label class="f">Password <input type="password" name="password" autocomplete="new-password" id="mail-pw"></label>
+          <label class="f">From <input type="text" name="from" placeholder="warden@example.com"></label>
+          <label class="f">Send to <input type="text" name="to" placeholder="you@example.com, second@example.com"></label>
+          <div class="row"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" id="mail-test">Send a test email</button><button class="btn hidden" type="button" id="mail-forget">Forget the saved password</button></div>
+        </form>
+        <p class="muted" id="mail-status" style="margin:8px 0 0"></p>
+        <div class="check" id="mail-out" role="status"></div>
+      </details>
+    </div>
+  </section>
+</main>
+</div>
+
+<dialog id="confirm-dlg" aria-labelledby="confirm-title" aria-describedby="confirm-text"><h2 id="confirm-title" style="margin-top:0"></h2><p id="confirm-text"></p><input id="confirm-input" class="hidden" autocomplete="off" aria-labelledby="confirm-text" style="width:100%"><div class="row" style="justify-content:flex-end;gap:8px;margin-top:12px"><button class="btn" id="confirm-cancel">Cancel</button><button class="btn primary" id="confirm-ok">Reset</button></div></dialog>
+<dialog id="resume-dlg" aria-labelledby="resume-title" aria-describedby="resume-head"><h2 id="resume-title" style="margin-top:0">Resume</h2><p id="resume-head"></p>
+<p><label for="resume-value">Raise its limit to</label> <span id="resume-pre"></span><input id="resume-value" inputmode="decimal" autocomplete="off" aria-label="New limit" style="width:9em"><span id="resume-post"></span> This stays raised.</p>
+<p id="resume-shared" hidden></p><p><a href="#limits" id="resume-limits">Open Limits page</a></p>
+<p>If your agent already ended its run, tell it to continue.</p><p class="muted loosen-note" style="font-size:12.5px">Changes that loosen protection ask for your dashboard password again. This stops an agent from raising its own limits.</p><p id="resume-err" class="p-warn" role="alert" hidden></p>
+<div class="row" style="justify-content:flex-end;gap:8px;margin-top:12px"><button class="btn" id="resume-cancel">Cancel</button><button class="btn primary" id="resume-ok">Resume</button></div></dialog>
+<dialog id="dlg" aria-labelledby="dlg-title"><div id="dlg-body"></div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" id="dlg-close">Close</button></div></dialog>
+
+<script src="/app.js"></script>
+</body>
+</html>

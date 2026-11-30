@@ -1,0 +1,8 @@
+*
+!requirements.txt
+!gw
+!LICENSE
+!NOTICE
+!EULA.txt
+!packaging/docker
+**/__pycache__

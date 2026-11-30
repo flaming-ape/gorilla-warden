@@ -1,0 +1,121 @@
+# Copyright 2026 Flaming Ape LLC
+# SPDX-License-Identifier: Apache-2.0
+"""publish.yml after the initech's signing decision (Nov 2, option A; freeze checklist A9, Nov 16): no signing secret on
+GitHub; draft writes manifest.payload, the initech signs it by hand, attach checks his signatures as installs do."""
+import os
+import re
+import shutil
+import subprocess
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PATH = os.path.join(ROOT, ".github", "workflows", "publish.yml")
+
+
+def run_blocks(text: str) -> dict:
+    """{step name: its `run: |` script, dedented}: enough YAML for this file's own shape."""
+    out, lines = {}, text.split("\n")
+    name = None
+    for i, line in enumerate(lines):
+        m = re.match(r"\s*- name: (.*)", line)
+        if m:
+            name = m.group(1)
+        if re.match(r"\s+run: \|$", line):
+            ind = len(line) - len(line.lstrip()) + 2
+            body = []
+            for nxt in lines[i + 1:]:
+                if nxt.strip() and len(nxt) - len(nxt.lstrip()) < ind:
+                    break
+                body.append(nxt[ind:])
+            out[name] = "\n".join(body)
+    return out
+
+
+class PublishWorkflowTest(unittest.TestCase):
+    def setUp(self):
+        with open(PATH, encoding="utf-8") as f:
+            self.text = f.read()
+        self.code = "\n".join(l for l in self.text.split("\n") if not l.lstrip().startswith("#"))
+        self.runs = run_blocks(self.text)
+
+    def test_no_signing_secret(self):
+        self.assertNotIn("secrets.", self.code)
+        self.assertNotIn("GW_RELEASE_KEY", self.code)
+        self.assertNotIn("--key-file", self.code)
+        self.assertNotIn("make_manifest.py build", self.code)
+        self.assertNotIn("make_manifest.py resign", self.code)
+
+    def test_actions(self):
+        self.assertIn("options: [draft, mac, attach, resign]", self.text)
+        self.assertIn("environment: release", self.text)              # every run still waits for the initech's approval
+        self.assertIn("workflow_dispatch:", self.text)
+        self.assertNotIn("schedule:", self.code)
+        draft = self.runs["Draft release (files of the release run + the unsigned manifest.payload)"]
+        self.assertIn("make_manifest.py payload --version", draft)
+        self.assertIn("--out upload/manifest.payload", draft)
+        self.assertIn("--draft", draft)
+        attach = self.runs["Attach the signed manifest.json (signatures checked as installs check them)"]
+        self.assertIn("make_manifest.py checksig got/SHA256SUMS got/SHA256SUMS.sig", attach)
+        self.assertIn("make_manifest.py attach --payload got/manifest.payload --sig got/manifest.payload.sig", attach)
+        self.assertIn('--expect-version "${TAG#v}"', attach)
+        self.assertLess(attach.index("checksig"), attach.index("gh release upload"))
+        self.assertLess(attach.index("make_manifest.py attach"), attach.index("gh release upload"))
+        resign = self.runs["New manifest.payload for the latest release (re-dated; the initech signs it, then attach)"]
+        self.assertIn("make_manifest.py payload --from", resign)
+        self.assertIn("delete-asset \"$TAG\" manifest.payload.sig", resign)
+        self.assertNotIn("manifest.json\" --clobber", resign)          # the live file stays until attach
+
+    def test_mac_takes_kens_signed_installer(self):
+        """publish -> mac (the initech's OK, Nov 25; built Nov 29): its own macOS job, same approval, checks before it
+        changes anything, and the install smoke is the release run's own."""
+        jobs = self.text[self.text.index("\njobs:\n"):]
+        mac = jobs[jobs.index("\n  mac:\n"):]
+        pub = jobs[:jobs.index("\n  mac:\n")]
+        self.assertIn("    if: inputs.action != 'mac'\n", pub)
+        self.assertIn("    if: inputs.action == 'mac'\n    runs-on: macos-latest\n", mac)
+        self.assertIn("    environment: release\n", mac)                 # waits for the initech like every publish action
+        self.assertNotIn("secrets.", mac)
+        find = self.runs["Find the draft and the release run it was made from"]
+        self.assertIn('[ "$DRAFT" = true ]', find)                  # a draft only, never a published release
+        self.assertIn('[ "$WF" = .github/workflows/release.yml ]', find)
+        self.assertIn('[ "$CONCL" = success ]', find)
+        self.assertIn('[ "$SHA" = "$TARGET" ]', find)               # the run the draft was made from
+        check = self.runs["Check the signed installer against the release run's, and remake SHA256SUMS and manifest.payload"]
+        self.assertIn('gh run download "$RUN_ID" -n bundle-macos', check)
+        self.assertLess(check.index("mac_release_check.sh"), check.index("make_manifest.py mac-swap"))
+        self.assertNotIn("gh release upload", check)
+        up = self.runs["New SHA256SUMS and manifest.payload on the draft (their old .sig files removed)"]
+        self.assertLess(up.index("delete-asset"), up.index("gh release upload"))
+        for f in ("SHA256SUMS.sig", "manifest.payload.sig", "manifest.json"):
+            self.assertIn(f, up.split("\n")[1])
+        self.assertLess(self.text.index("- name: Install the signed installer"), self.text.index("- name: New SHA256SUMS"))
+        # the install smoke = release.yml's .pkg step, the signed file instead of the freshly built one
+        with open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8") as f:
+            rel = run_blocks(f.read())[".pkg (build, install the system service, smoke it, uninstall, purge)"]
+        rel = "\n".join(l for l in rel.split("\n") if "make_macos_pkg.py" not in l)
+        smoke = self.runs["Install the signed installer as the system service, smoke it, uninstall, purge (as the release run does)"]
+        self.assertEqual(smoke, rel.replace("dist/gorilla-warden-*-macos-*.pkg", '"signed/$P"'))
+        self.assertIn("mac_release_check.sh", os.listdir(os.path.join(ROOT, "packaging")))
+
+    def test_commands_exist(self):
+        import contextlib
+        import io
+        from tests.repo_packaging import load
+        mm = load("make_manifest")
+        for cmd in set(re.findall(r"make_manifest\.py ([\w-]+)", self.code)):
+            with self.assertRaises(SystemExit) as cm, contextlib.redirect_stdout(io.StringIO()):
+                mm.main([cmd, "--help"])
+            self.assertEqual(cm.exception.code, 0, cmd)
+
+    @unittest.skipUnless(shutil.which("bash") and os.name != "nt", "bash -n (Linux, macOS)")
+    def test_scripts_parse(self):
+        self.assertEqual(len(self.runs), 8)    # inputs check, draft, attach, resign; mac: find, check, install, upload
+        for name, body in self.runs.items():
+            r = subprocess.run(["bash", "-n"], input=body, text=True, capture_output=True)
+            self.assertEqual(r.returncode, 0, f"{name}: {r.stderr}")
+            for py in re.findall(r"<<'EOF'(?: > \S+)?\n(.*?)\nEOF", body, re.S):
+                compile(py, name, "exec")
+
+
+if __name__ == "__main__":
+    unittest.main()

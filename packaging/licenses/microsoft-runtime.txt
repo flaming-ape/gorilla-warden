@@ -1,0 +1,5 @@
+Microsoft Visual C++ Runtime and Universal C Runtime (Windows only)
+
+VCRUNTIME140.dll, VCRUNTIME140_1.dll, ucrtbase.dll and the api-ms-win-*.dll files are Microsoft's redistributable
+runtime files, included with the Python build for Windows. Copyright (c) Microsoft Corporation. They are
+redistributed under the terms Microsoft provides for these files, and are not covered by Gorilla Warden's licence.

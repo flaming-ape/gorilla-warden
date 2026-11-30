@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+*.db
+*.db-wal
+*.db-shm
+results/tmp/
+results/ui-shots/
+dist/
+results/flow-shots/
+results/wizard-shots/
+results/plan-shots/
+demo/results/dry-run-*
+build/
+.claude/worktrees/
+gw/_build_flags.py

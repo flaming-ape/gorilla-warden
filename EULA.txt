@@ -1,0 +1,177 @@
+Gorilla Warden End User License Agreement (Beta)
+Flaming Ape LLC
+Effective November 29, 2026
+
+Please read this before you install Gorilla Warden. It is written in plain English and is short on purpose.
+
+For Gorilla Warden, this agreement and the Apache License apply instead of the general Terms of Service on flamingape.ai.
+
+1. WHO THIS IS BETWEEN, AND HOW YOU ACCEPT IT
+
+This agreement is between you and Flaming Ape LLC, a Texas company ("Flaming Ape", "we", "us"). It covers the Gorilla Warden software, including its installer, local dashboard, tray icon and command-line tools ("the software").
+
+You accept this agreement by doing any of these:
+
+- clicking "I Agree" (or ticking "I accept the terms") in the installer;
+- installing the software in any other way, including a silent install (for example the Windows /S switch, which skips every installer screen), a scripted or managed install, the macOS package (which does not show this screen today), or a Linux package or command-line install (which cannot show it); or
+- using the software.
+
+If you install the software for an organization, you confirm you are allowed to accept this agreement for it. If you do not agree, do not install or use the software.
+
+A copy of this agreement is kept as EULA.txt in the program folder, next to the LICENSE file.
+
+2. THE OPEN-SOURCE LICENSE COMES FIRST
+
+Gorilla Warden is open-source software, Copyright 2026 Flaming Ape LLC, licensed under the Apache License, Version 2.0 (the "Apache License"). A copy is in the LICENSE file that comes with the software.
+
+The Apache License governs your use, copying, changing and sharing of the Gorilla Warden code. Nothing in this agreement takes away or limits any right the Apache License gives you. If this agreement and the Apache License conflict about the code, the Apache License wins.
+
+This agreement covers the things the Apache License does not: how you accept it, what "beta" means here, our trademarks, what the software does with your data, your responsibility for your own AI provider accounts, and how to reach us.
+
+3. BETA SOFTWARE
+
+This is a public beta. That means:
+
+- Features and settings may change, and bugs are expected.
+- Using a subscription sign-in (such as a Claude, ChatGPT or Grok plan) through Gorilla Warden is not available in this beta. Some AI providers limit subscription sign-ins to their own apps, and others haven't said whether third-party tools are allowed. We've asked each provider for permission. For now, connect with an API key.
+- Desktop apps (such as the ChatGPT or Claude desktop apps, including versions with Codex or Claude Code built in) can't be connected, because they talk directly to their own servers.
+- The software has been tested on Windows, macOS and Linux, and with real money on one Windows PC. Not every agent, model, provider or setup has been tested.
+- The Windows installer and the macOS package are signed by Flaming Ape LLC. The Linux downloads are not signed by the operating system's maker. They come with published checksums so you can check that your download is genuine before you install it.
+
+Please keep your own backups of anything important, and watch your provider's own billing while you use a beta.
+
+4. TRADEMARKS
+
+"Gorilla Warden" and "Flaming Ape" are trademarks of Flaming Ape LLC. In line with section 6 of the Apache License, that license does not give you rights to use them, except as reasonably needed to describe where the software came from. If you redistribute the software, keep its NOTICE file, as section 4 of the Apache License requires. If you change the software and share your version, give it its own name and do not present it as Gorilla Warden or as coming from Flaming Ape.
+
+Other names (such as Anthropic, OpenAI, xAI, Google and GitHub) belong to their owners. Flaming Ape is not affiliated with or endorsed by them.
+
+5. THIRD-PARTY COMPONENTS
+
+The software includes open-source libraries made by others, among them aiohttp (Apache 2.0), cryptography (Apache 2.0 / BSD), keyring and truststore (MIT). Each one stays under its own license, and nothing here changes those licenses.
+
+The software comes with the files LICENSE, NOTICE and THIRD-PARTY-LICENSES.txt. The license texts of these third-party parts are in THIRD-PARTY-LICENSES.txt.
+
+6. WHAT THE SOFTWARE DOES
+
+Gorilla Warden runs on your own computer, between your AI agents and your AI provider. It counts what your agents use and spend, stops agents that loop, enforces the limits you set, and can trim waste from requests. Its dashboard runs on your computer, can be reached only from that same computer (address 127.0.0.1), and is protected by a password.
+
+It is not a cloud service. Flaming Ape runs no server that the software talks to.
+
+When you click Connect, the software points your agents at itself, either by editing those agents' settings files or by setting an environment variable (on Windows in your user environment; on macOS and Linux in your shell start-up files). It keeps a backup first. Disconnect and uninstall are designed to undo the change (see section 10).
+
+In every build, Gemini CLI works with a Gemini API key only. Google's Gemini CLI documentation says that using its Google-account sign-in through third-party tools violates its terms and can get the account suspended or terminated, so Gorilla Warden refuses that sign-in.
+
+The software controls usage and spend, not content. It does not judge, censor or filter what your agents say; it processes requests only to count, cap, cache, trim and (if you turn it on) route them.
+
+Terms used in this agreement:
+
+- Agent pass: the credential each of your agents gets so it can use Gorilla Warden.
+- Connect and Disconnect: Connect points an agent at Gorilla Warden; Disconnect points it back at its provider.
+- Savings rules: optional settings that trim waste from requests or, with model routing, send them to a cheaper model.
+- Model routing (off unless you turn it on for an agent) sends some or all of that agent's requests to a cheaper model you choose, and falls back to the original model if the answer isn't usable. No other savings rule changes the model, your messages, or safety settings.
+
+7. YOUR DATA: WHAT STAYS ON YOUR COMPUTER
+
+The software keeps most of its data in one folder on your computer:
+
+- Windows: C:\ProgramData\GorillaWarden (readable only by administrators and the system)
+- macOS: /Library/Application Support/GorillaWarden System (readable only by Gorilla Warden's own hidden account)
+- Linux: ~/.local/share/gorilla-warden
+
+A few things are kept elsewhere: the master key for your API keys on Windows and Linux, the program log on Linux, and, on Windows, a small tray log and some backups in each Windows user's own %APPDATA%\GorillaWarden folder. Each is described below.
+
+In summary, it stores:
+
+- Usage history: one line per request (time, agent and team, model, token counts, cost, whether it was allowed or stopped, how long it took, and any provider error message, cut to 160 characters with anything that looks like a key masked). No prompts, no answers, no request headers and no API keys. Kept 90 days by default, then deleted automatically; you can change this, including to "keep forever". Per-minute totals are kept 8 days.
+- Your provider API keys, encrypted. The dashboard only shows the last 4 characters. The master key that unlocks them is kept in Windows Credential Manager; on macOS in a file in the folder above that only Gorilla Warden's own account can read; on Linux in a file only you can read (or the system keyring, if you choose).
+- Agent passes (stored only as a hash), your settings and limits, the dashboard password (stored only as a hash), and email-alert settings (the email password is encrypted).
+- Alert history: the newest 100 alerts, such as "agent X was stopped: daily limit reached". An alert can name a limit and the amount spent. No prompts, answers or keys.
+- Rate-limit readings from your provider's replies (31 days) and short scrambled fingerprints of recent requests, used to spot an agent repeating itself, with no readable text (6 hours).
+- Program logs with start-up and error messages, and no prompts or answers. On macOS the program log is in that same protected folder; on Linux it goes to the system journal.
+- On Windows, a tray log for each Windows user, in that user's own %APPDATA%\GorillaWarden folder: counts and errors from the tray icon, never alert text, capped at 256 KB plus one old copy.
+- Backups: a copy of each agent's settings file before the software changes it, a settings copy (keys still encrypted), and a copy of the history before each update. Connect backups are deleted after 90 days; after a Disconnect, the 90 days count from the Disconnect. Two are always kept, whatever their age: the backup for a program that is still connected, and the backups from a Disconnect that could not put everything back (with the original files from before the connection). The settings copy is a single file that is replaced as settings change, and only the last 3 update copies are kept.
+
+Two optional features are OFF by default and store more if you turn them on:
+
+- Answer cache: copies of provider answers, so an identical request can be answered without paying again. This is the only feature that stores answer text. Kept 1 hour by default, with a size cap.
+- Content log: full copies of requests, for debugging (never headers or keys), readable only by your user account (on Windows, administrators can also read it). Kept 30 days by default.
+
+8. YOUR DATA: WHAT LEAVES YOUR COMPUTER
+
+Apart from the three features below, the only traffic is what your agents already send to your AI provider. The software forwards it to the provider you set up, and nowhere else. If a request carries a subscription sign-in, the software refuses it and never stores or logs the sign-in.
+
+There is no phone-home: no telemetry, no analytics, no usage reporting, no license check and no account sign-in. The dashboard loads nothing from the internet. Flaming Ape receives nothing unless you send it to us.
+
+Three features can send something, and each is either started by you or can be turned off:
+
+- Bug report. Only when you click "Report a bug". The software builds a report with keys, passwords, email addresses and user and computer names removed, and shows it to you in full as editable text first. You send it yourself from your own email program to support@flamingape.ai, or save it as a file. The software sends nothing on its own. The report contains your description, an optional reply address, the version and operating system, recent alerts and error lines, and which settings are set (never their values).
+- Email alerts. Off by default. If you set them up, the software sends alerts through your own email server to the address you choose. Each email contains the alert's text, the agent's name, the time and the computer's name. Alert text can include amounts spent and limits, for example "agent X used $5.20 in the last 24 hours (limit $5.00)". Alert emails never contain prompts, answers or keys. At most 12 are sent an hour. You can turn them on or off in the dashboard.
+- Update check. Once a day the software downloads a small public file listing the latest version and current model prices from Flaming Ape's releases page on GitHub, sending no ID, no version number and no cookie, only a fixed program name. Nothing in the file is used unless it carries Flaming Ape's signature, and updates are checked against it before they install. You can set it to install automatically (where your kind of install supports it), just notify you, or off.
+
+Desktop notifications and the tray icon stay on your computer. The tray talks only to the software on the same computer.
+
+The dashboard's sign-in page links to the GitHub issues page and to support@flamingape.ai. These open only if you click them.
+
+Sections 7 to 10 of this agreement are the privacy notice for Gorilla Warden.
+
+9. WHAT YOU CAN TURN OFF OR DELETE
+
+In the dashboard you can delete any provider connection (its key goes with it) or any agent, disconnect agents, turn off desktop alerts, email alerts and the update check, turn the savings rules on and off, and export your usage as a CSV file. In the settings file you can set how long history is kept and turn the answer cache and content log on or off.
+
+On the dashboard's Settings tab, under "Usage history", a button deletes your history. You type DELETE to confirm. It deletes every request line, cached answers, request fingerprints, rate-limit readings, the content log's files and the kept alerts, and shrinks the file. So that deleting history cannot reset a spending limit, it keeps only the last 24 hours' token and dollar totals for each agent, the totals of jobs still running, and which agents were active in that time (numbers and names only, with no prompts, answers or models). These expire on their own within a day. Your settings, agents, connections and keys stay.
+
+Automatic deletion of old history frees space for reuse but doesn't shrink the file; the delete-history button does.
+
+10. UNINSTALLING
+
+On every system, uninstalling first undoes Connect (your agents are pointed back at their provider), then removes the program, its service and its start-up entries.
+
+- Windows: your usage history and keys are kept unless you answer Yes to "Also delete my keys, limits and history?" (No is the default). Yes deletes the data folder and the master key. Each Windows user's small %APPDATA%\GorillaWarden folder (tray log and backups) is left behind. Notification registrations are removed for every signed-in user; a user who is not signed in keeps theirs (a name and an icon path only), because Windows does not let an uninstaller reach it.
+- macOS: the uninstall command has an option to delete data, which asks you to type DELETE and also removes Gorilla Warden's hidden account.
+- Linux: the uninstall command has an option to delete data. Removing the .deb package keeps data and keys unless you use the delete-data option.
+
+Even when you delete data, if an agent's settings could not be put back automatically, its backup is kept on purpose so you can restore it by hand.
+
+11. YOUR PROVIDER ACCOUNTS, KEYS AND SPENDING
+
+You are responsible for your own AI provider accounts, API keys, charges and spending, and for following your providers' terms. The software uses the keys you give it to call your providers for your agents. Don't use Gorilla Warden to share credentials, pool subscriptions, get around your providers' rate limits, or resell subscriptions. Some providers' free API tiers restrict commercial use (for example Google's unpaid Gemini API); check your provider's terms.
+
+Spending limits, loop stops and savings rules are tools to help you control spending. They are not a guarantee that your spending will stay under any limit. The software only sees requests that go through it, and this is a beta, so your provider may still charge you more than a limit you set. Flaming Ape does not pay or refund provider charges. Keep your own limits and alerts in place with each provider.
+
+12. FREE CORE AND FUTURE PAID FEATURES
+
+Everything in the free version is unlimited, with no caps on agents or teams. Optional paid features may come later, under a separate license. The possible paid features are:
+
+- a central view across many installs;
+- centrally deployed policies and roles;
+- cross-machine budgets and combined reports;
+- a record of admin changes;
+- team alert channels such as Slack and Teams (desktop, tray and email alerts stay free); and
+- contracted support.
+
+License keys will apply only to those paid features, never to the free core. Nothing in this agreement requires you to buy anything.
+
+13. NO WARRANTY
+
+In line with section 7 of the Apache License, the software is provided "AS IS", without warranties or conditions of any kind, express or implied, including any warranty of title, non-infringement, merchantability or fitness for a particular purpose. We do not promise that it will be uninterrupted, error-free or secure, or that it will keep spending under any limit. You are responsible for deciding whether it suits your use.
+
+14. LIMITATION OF LIABILITY
+
+In line with section 8 of the Apache License, to the fullest extent the law allows, Flaming Ape LLC is not liable for any damages arising from the software or your use of it, including direct, indirect, special, incidental or consequential damages, lost profits or data, provider charges, work stoppage or computer failure, even if we were told such damages were possible.
+
+Some places do not allow certain warranty disclaimers or liability limits. In those places, these apply only as far as the law allows.
+
+15. TEXAS LAW
+
+Texas law governs this agreement, and disputes will be heard in courts in Tarrant County, Texas.
+
+16. CHANGES TO THIS AGREEMENT
+
+We may update this agreement. When we do, we change the effective date at the top. Continuing to use the software after an update means you accept the updated agreement. Your rights under the Apache License for code you already received are not affected.
+
+17. HELP, SECURITY REPORTS AND CONTACT
+
+Free help is available through Gorilla Warden's GitHub issues page. Please report security problems privately by email to support@flamingape.ai, not in public issues. Questions about this agreement: support@flamingape.ai.
+
+Flaming Ape LLC, Texas.

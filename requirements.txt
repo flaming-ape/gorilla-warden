@@ -1,0 +1,30 @@
+# Pinned to the versions tested (reproducible CI and release builds). Update deliberately, then re-run the suite.
+aiohttp==3.14.3
+aiohappyeyeballs==2.7.1
+aiosignal==1.4.0
+attrs==26.1.0
+cffi==2.1.1
+cryptography==50.0.2
+frozenlist==1.8.0
+idna==3.20
+multidict==6.9.1
+propcache==0.5.4
+pycparser==3.0
+yarl==1.25.1
+# certificates checked by the OS (gw/tls.py): Windows fetches missing roots on demand, macOS reads the Keychain
+truststore==0.10.5
+# Windows only: the Windows Service host (gw/winservice.py)
+pywin32==312; sys_platform == "win32"
+# The OS secure store for the master key (gw/vault.py): macOS Keychain and Windows Credential Manager by default;
+# Linux keeps the protected file unless key_store = "os" (Secret Service, through SecretStorage/jeepney)
+keyring==25.7.0
+jaraco.classes==3.4.0
+jaraco.context==6.1.2
+jaraco.functools==4.6.0
+more-itertools==11.1.0
+SecretStorage==3.5.0; sys_platform == "linux"
+jeepney==0.9.0; sys_platform == "linux"
+pywin32-ctypes==0.2.3; sys_platform == "win32"
+# macOS only: the menu-bar item (gw/tray_mac.py), AppKit through PyObjC
+pyobjc-core==12.2.2; sys_platform == "darwin"
+pyobjc-framework-Cocoa==12.2.2; sys_platform == "darwin"

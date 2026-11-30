@@ -1,0 +1,67 @@
+# Copyright 2026 Flaming Ape LLC
+# SPDX-License-Identifier: Apache-2.0
+# Linux unit tests, smoke scenario and secrets scan on the exact commit that is about to reach main (the initech,
+# 2026-10-08): gate/** (tools/promote.sh, up to three merge windows a day), verify/** (on demand) and pull requests
+# (the fixer's fixes). platforms (nightly.yml) runs Windows and macOS on the same pushes. Main itself isn't re-run: it only
+# ever receives commits that already passed here. Docs-only changes run too (about a cent), so every commit going
+# to main has these checks.
+name: ci
+on:
+  push:
+    branches: ["gate/**", "verify/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:                       # a new push cancels the older run on the same branch
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-24.04    # pinned Nov 10: ubuntu-latest moved to 26.04, which has no Python 3.14.4 build (gate 20261110-1550)
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.14.4"   # same as the dev machine (reproducible; see DECISIONS.md)
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: python -m pip install -r requirements.txt
+      - name: Unit tests
+        run: python -m unittest discover -s tests -t . -v
+      - name: Smoke scenario
+        run: python -m harness.smoke
+
+  secrets-scan:
+    runs-on: ubuntu-24.04    # pinned Nov 10: ubuntu-latest moved to 26.04, which has no Python 3.14.4 build (gate 20261110-1550)
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Commit identity (public project addresses only; the CI half of .githooks/pre-push, initech, Nov 12)
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # a pull request: its own commits; a push onto a known commit: the pushed ones; a new branch: its head
+          # (a gate/verify branch is one new merge). The address itself is never printed: this log can be public.
+          if [ -n "$BASE" ]; then range="$BASE..HEAD"
+          elif [ -n "$BEFORE" ] && [ "${BEFORE#*[!0]}" != "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then range="$BEFORE..HEAD"
+          else range="-1 HEAD"; fi
+          n=$(git log --format='%ae%n%ce' $range | sort -u | grep -c -v -E '^(noreply@flamingape\.ai|noreply@github\.com|[^@]+@users\.noreply\.github\.com)$' || true)
+          if [ "$n" -ne 0 ]; then echo "::error::$n commit address(es) in $range aren't public project ones (see .githooks/pre-push)"; exit 1; fi
+          echo "PASS  commit identity ($range)"
+      - name: gitleaks (full history)
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+        run: |
+          F="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"     # same name as in the checksum list (CI #1 bug)
+          curl -sSL -o "$F" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$F"
+          curl -sSL -o sums.txt "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          grep " $F\$" sums.txt | sha256sum -c -
+          tar xzf "$F" gitleaks
+          ./gitleaks git --log-opts="--all" --redact --no-banner .

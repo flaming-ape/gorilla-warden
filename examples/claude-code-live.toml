@@ -1,0 +1,22 @@
+# Live test: Claude Code (subscription login) through Gorilla Warden.
+# Monitoring + lossless bloat trimming + loop stop. Limits only WARN.
+[server]
+port = 8790
+db = "gw-live.db"
+
+[upstreams]
+anthropic = "https://api.anthropic.com"
+openai = "https://api.openai.com"
+allow_nonlocal = true
+
+[subscriptions]
+enabled = true         # this live test routes the initech's own Claude subscription login; off by default elsewhere
+
+[rules]
+cache_markers = true
+trim = true
+loop_detect = true
+
+[agents."initech/*"]
+on_limit = "warn"
+max_usd_per_day = 20.0        # API-equivalent; warns only
