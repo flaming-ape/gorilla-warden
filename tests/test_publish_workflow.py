@@ -54,6 +54,44 @@ class PublishWorkflowTest(unittest.TestCase):
         self.assertIn("make_manifest.py payload --version", draft)
         self.assertIn("--out upload/manifest.payload", draft)
         self.assertIn("--draft", draft)
+        self.assertLess(draft.index("SHA256SUMS.new"), draft.index("make_manifest.py payload"))
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("sha256sum"), "needs bash and sha256sum")
+    def test_draft_sums_cover_every_file(self):
+        """Dec 1: the run's SHA256SUMS (the Linux job's install-test layout) listed only the Linux files; the draft
+        must list every file it carries, one sha256sum line each, and refuse a list without the Mac installer."""
+        import hashlib
+        import tempfile
+        draft = self.runs["Draft release (files of the release run + the unsigned manifest.payload)"]
+        script = draft[draft.index("mkdir upload"):draft.index("python packaging/make_manifest.py payload")]
+        files = {"bundle-ubuntu-22.04/release/gorilla-warden-0.7.0-linux-x86_64.tar.gz": b"lin",
+                 "bundle-ubuntu-22.04/release/install-linux.sh": b"sh",
+                 "bundle-ubuntu-22.04/release/SHA256SUMS": b"stale  gorilla-warden-0.7.0-linux-x86_64.tar.gz\n",
+                 "bundle-ubuntu-22.04/release/SHA256SUMS.sig": b"test-1 x",
+                 "bundle-ubuntu-22.04/gorilla-warden_0.7.0_amd64.deb": b"deb",
+                 "bundle-windows-latest/gorilla-warden-0.7.0-windows-x86_64-installer.exe": b"exe",
+                 "bundle-windows-latest/gorilla-warden-0.7.0-windows-x86_64.zip": b"wzip",
+                 "bundle-macos/gorilla-warden-0.7.0-macos-arm64.pkg": b"pkg"}
+        for drop_mac in (False, True):
+            with tempfile.TemporaryDirectory() as d:
+                for rel, data in files.items():
+                    if drop_mac and rel.endswith(".pkg"):
+                        continue
+                    os.makedirs(os.path.dirname(os.path.join(d, "art", rel)), exist_ok=True)
+                    with open(os.path.join(d, "art", rel), "wb") as f:
+                        f.write(data)
+                r = subprocess.run(["bash", "-euc", script], cwd=d, capture_output=True, text=True)
+                if drop_mac:
+                    self.assertNotEqual(r.returncode, 0)
+                    self.assertIn("no line for *-macos-arm64.pkg", r.stdout + r.stderr)
+                    continue
+                self.assertEqual(r.returncode, 0, r.stderr)
+                with open(os.path.join(d, "upload", "SHA256SUMS")) as f:
+                    lines = f.read().splitlines()
+                want = sorted(f"{hashlib.sha256(data).hexdigest()}  {os.path.basename(rel)}"
+                              for rel, data in files.items() if "SHA256SUMS" not in rel)
+                self.assertEqual(sorted(lines), want)
+                self.assertNotIn("SHA256SUMS.sig", os.listdir(os.path.join(d, "upload")))
         attach = self.runs["Attach the signed manifest.json (signatures checked as installs check them)"]
         self.assertIn("make_manifest.py checksig got/SHA256SUMS got/SHA256SUMS.sig", attach)
         self.assertIn("make_manifest.py attach --payload got/manifest.payload --sig got/manifest.payload.sig", attach)
