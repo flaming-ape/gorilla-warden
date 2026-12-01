@@ -5,6 +5,7 @@ models priced, so a dollar limit on a Grok or Gemini agent can fire."""
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from gw import pricing, providers, updatecheck
 from gw.providers.catalog import CATALOG
@@ -56,9 +57,16 @@ class PriceTest(unittest.TestCase):
 
     def test_gemini_cached_and_long(self):
         u = pricing.Usage(input=1_000_000, cache_read=1_000_000, output=1_000_000)
-        self.assertAlmostEqual(pricing.cost("gemini-2.5-flash", u), 0.30 + 0.03 + 2.50)
-        # 2.5 Pro above 200K: priced at 2x for all rates (output really 1.5x: counts high, the safe side)
-        self.assertAlmostEqual(pricing.cost("gemini-2.5-pro", u), (1.25 + 0.125 + 10.00) * 2)
+        # the rates before Google's announced Dec 1, 2026 change (gw/pricing.py SCHEDULED): this test read the clock
+        # and went red at 2026-12-01 00:00 UTC, when the product rightly switched to the new rates
+        with mock.patch("gw.pricing.time.time", return_value=1796083200 - 1):
+            self.assertAlmostEqual(pricing.cost("gemini-2.5-flash", u), 0.30 + 0.03 + 2.50)
+            # 2.5 Pro above 200K: priced at 2x for all rates (output really 1.5x: counts high, the safe side)
+            self.assertAlmostEqual(pricing.cost("gemini-2.5-pro", u), (1.25 + 0.125 + 10.00) * 2)
+        with mock.patch("gw.pricing.time.time", return_value=1796083200):
+            self.assertAlmostEqual(pricing.cost("gemini-2.5-flash", u), 0.30 + 0.03 + 2.50)
+            # from Dec 1 served as gemini-3.8-flash: its rates, no long-prompt card
+            self.assertAlmostEqual(pricing.cost("gemini-2.5-pro", u), 0.75 + 0.075 + 3.75)
 
     def test_priority_tier_only_for_openai(self):
         u = pricing.Usage(input=100_000, service_tier="priority")

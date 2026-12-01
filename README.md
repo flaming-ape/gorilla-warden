@@ -42,9 +42,8 @@ Gorilla Warden now runs in the background and starts with Windows. Its icon is n
 
 ### Mac
 1. Download `gorilla-warden-<version>-macos-<arch>.pkg` from the latest release (`arm64` for Apple-chip Macs).
-2. Double-click it. The first time, macOS says it can't check the package (it isn't signed by Apple yet). Click **Done**.
-3. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to the line about the package (it stays there about an hour). Confirm with **Open** and your Mac's password.
-4. Go through the installer. When it asks for your Mac's password, enter it. Right after that, a window asks you to choose your dashboard password (twice, to check you typed it right). Then the dashboard opens.
+2. Double-click it. The package is signed by Flaming Ape LLC.
+3. Go through the installer. When it asks for your Mac's password, enter it. Right after that, a window asks you to choose your dashboard password (twice, to check you typed it right). Then the dashboard opens.
 
 Gorilla Warden now runs in the background and starts with your Mac. Its ape icon is in the menu bar. To choose the dashboard password later (for example if you closed that window), click the ape icon and choose **Set dashboard password**.
 
@@ -92,15 +91,48 @@ Advanced: installed from the .deb, the Linux line is `sudo gorilla-warden admin 
 - **Paid Tier Tools:** the last tab of the dashboard menu describes planned paid team features, one sub-tab each. They show a short summary and an *Interested?* link that opens only when you click it; the tab itself sends nothing anywhere.
 
 ## Uninstall
-- **Windows:** Settings → Apps → Gorilla Warden → **Uninstall**. You're asked whether to also delete your saved keys, limits and history (No keeps them for a later reinstall).
-- **Mac:** in Terminal, paste the line below, press Enter and enter your Mac's password. Your settings are kept; add ` --purge` at the end to delete them too.
-  ```
-  sudo /Library/GorillaWarden/app/uninstall.sh
-  ```
-- **Linux:** paste the line below and press Enter. Programs you connected are put back the way they were. Your settings are kept; use `sh -s -- --uninstall --purge` at the end instead to delete them too.
-  ```
-  curl -fsSL https://github.com/flaming-ape/gorilla-warden/releases/latest/download/install-linux.sh | sh -s -- --uninstall
-  ```
+
+**To keep your settings** for a later reinstall: Windows: Settings → Apps → Installed apps → Gorilla Warden → Uninstall, and answer **No** when asked about your keys, limits and history. Mac and Linux: the same steps as below, without `--purge`, and skip the last step.
+
+### Uninstall completely
+
+This removes everything: the program, the background service, your settings, saved provider keys, usage history and logs. It can't be undone. Your agents go straight to their providers again, with no limits.
+
+**Windows**
+1. If other people use this PC: each of them signs in, clicks the Gorilla Warden icon next to the clock → **Disconnect all**, and then uses **Switch user** (not Sign out) so they stay signed in.
+2. Open **Settings → Apps → Installed apps**. Next to **Gorilla Warden**, click **⋯ → Uninstall**, then **Uninstall** again.
+3. Windows asks "Do you want to allow this app to make changes to your device?" Click **Yes**.
+4. When asked **"Also delete my keys, limits and history?"**, click **Yes**. Click **Close** at the end.
+5. Remove each user's leftover folder: click Start, type **PowerShell**, and choose **Run as administrator** (click **Yes**). Paste this line and press Enter. You should see: nothing printed.
+   ```
+   Remove-Item -Recurse -Force "C:\Users\*\AppData\Roaming\GorillaWarden"
+   ```
+6. Restart the PC.
+
+**Mac**
+1. Open **Terminal**: press Command and Space, type **Terminal**, press Enter.
+2. Paste this line and press Enter. Type your Mac's password (nothing shows while you type) and press Enter. Then type **DELETE** and press Enter. You should see: "Gorilla Warden is removed."
+   ```
+   sudo /Library/GorillaWarden/app/uninstall.sh --purge
+   ```
+3. Remove each user's leftover folder: paste this line and press Enter (type your password again if asked). You should see: nothing printed.
+   ```
+   sudo sh -c 'rm -rf /Users/*/"Library/Application Support/GorillaWarden" /Users/*/Library/Logs/GorillaWarden.log'
+   ```
+
+**Linux**
+1. Open a terminal.
+2. Paste this line and press Enter. Type **DELETE** and press Enter when asked. Programs you connected are put back the way they were.
+   ```
+   curl -fsSL https://github.com/flaming-ape/gorilla-warden/releases/latest/download/install-linux.sh | sh -s -- --uninstall --purge
+   ```
+3. Remove the leftover folders: paste this line and press Enter. You should see: nothing printed.
+   ```
+   rm -rf ~/.local/share/gorilla-warden ~/.config/gorilla-warden
+   ```
+   If someone else on this computer also installed Gorilla Warden, they do steps 2 and 3 from their own login.
+
+Advanced: installed with `--system`: in step 2 use `| sudo sh -s -- --uninstall --system --purge`, and in step 3 `sudo sh -c 'rm -rf /home/*/.local/share/gorilla-warden'`. Installed from the .deb: as each user `gorilla-warden service uninstall --purge`, then `sudo apt purge gorilla-warden`, then step 3. Linux keeps Gorilla Warden's start-up and error lines in the system log until the system clears them (no prompts, answers or keys are in them).
 
 Advanced (Windows): data in `%ProgramData%\GorillaWarden`; silent uninstall `uninstall.exe /S /PURGE`; a service you installed yourself with `--data-dir` is removed with `gorilla-warden service uninstall --purge` (as administrator) before uninstalling.
 
@@ -200,11 +232,11 @@ The same list is in the app under **Settings → Known limits**.
 
 **Windows installer, details:** approve the administrator prompt (Windows shows none when it is set to never ask, or when the installer is started from a program already running as administrator). It installs to Program Files and sets up the background service (starts at boot, restarts if it fails) and the tray icon. Installed silently, or the *Open the setup page* box unticked? Open *Gorilla Warden – First-time setup* from the Start menu. Installing a newer version over it upgrades in place, keeping the data folder the service uses.
 
-**Mac package, details:** it installs the app to `/Library/GorillaWarden/app` (a folder only an administrator can change) and the `gorilla-warden` command, and runs Gorilla Warden as a system service in its own hidden account (`_gorillawarden`): it starts at boot, restarts if it fails, and programs running as you (your agents) can't open its data, stop it or change its settings. The dashboard password is chosen in a window that only the system shows, right after the Installer's own password prompt (later: *Set dashboard password* in the menu bar, after your Mac's password), so no setup link exists for an agent to read. If you had an earlier per-user install, its agents, limits, keys and history are moved into the system service (each provider's address and the alert email are reset for safety; the dashboard says which). To remove it: `sudo /Library/GorillaWarden/app/uninstall.sh` (settings are kept; add `--purge` to delete them and the service's account). Before opening the package you can check it: in Terminal, `shasum -a 256 ~/Downloads/gorilla-warden-<ver>-macos-<arch>.pkg` must print the same value as the release's `SHA256SUMS` file. On macOS 15 (Sequoia) and later, Control-click → Open no longer gets past the "Apple could not verify ..." warning; use the *Open Anyway* steps above ([Apple's guide](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac)). Tested on real Macs (a MacBook with macOS 26 and a Mac mini with macOS 27) as well as on GitHub's Mac computers.
+**Mac package, details:** it installs the app to `/Library/GorillaWarden/app` (a folder only an administrator can change) and the `gorilla-warden` command, and runs Gorilla Warden as a system service in its own hidden account (`_gorillawarden`): it starts at boot, restarts if it fails, and programs running as you (your agents) can't open its data, stop it or change its settings. The dashboard password is chosen in a window that only the system shows, right after the Installer's own password prompt (later: *Set dashboard password* in the menu bar, after your Mac's password), so no setup link exists for an agent to read. If you had an earlier per-user install, its agents, limits, keys and history are moved into the system service (each provider's address and the alert email are reset for safety; the dashboard says which). To remove it: `sudo /Library/GorillaWarden/app/uninstall.sh` (settings are kept; add `--purge` to delete them and the service's account). Before opening the package you can check it: in Terminal, `shasum -a 256 ~/Downloads/gorilla-warden-<ver>-macos-<arch>.pkg` must print the same value as the release's `SHA256SUMS` file. The package is signed by Flaming Ape LLC: in Terminal, `pkgutil --check-signature ~/Downloads/gorilla-warden-<ver>-macos-<arch>.pkg` shows Flaming Ape LLC. Tested on real Macs (a MacBook with macOS 26 and a Mac mini with macOS 27) as well as on GitHub's Mac computers.
 
 **Linux one-line install, details** (no root, no Python needed; x86_64 for now): it downloads the app for your processor, checks that the release's list of files (`SHA256SUMS`) carries Flaming Ape's release signature (`SHA256SUMS.sig`, checked against the public keys written into the script; needs the `openssl` command, OpenSSL 3), refuses the app unless its SHA-256 matches that list, puts it in `~/.local/lib/gorilla-warden` (with `gorilla-warden` in `~/.local/bin`), and sets up your background service (starts at boot, restarts if it fails). Running the line again updates: the version before stays next to it for going back. It needs a Linux at least as new as Ubuntu 22.04 or Debian 12 (glibc 2.35), on x86_64. The script is short and commented: download it and read it first if you prefer. The signature check guards against changed release files, not against a changed script: when you run the line straight from the release, the script comes from the same place, so reading it first (or comparing it with the copy in the source) is the check for that.
 
-**Checking a download by hand:** each release has a `SHA256SUMS` file. Compare it with `sha256sum <file>` (Linux), `shasum -a 256 <file>` (macOS) or `Get-FileHash <file>` in PowerShell (Windows). The Windows installer is also signed by Flaming Ape LLC; the macOS and Linux files are checked by these sums only.
+**Checking a download by hand:** each release has a `SHA256SUMS` file. Compare it with `sha256sum <file>` (Linux), `shasum -a 256 <file>` (macOS) or `Get-FileHash <file>` in PowerShell (Windows). The Windows installer and the Mac package are also signed by Flaming Ape LLC; the Linux files are checked by these sums only.
 
 **Linux .deb** (Debian, Ubuntu; no Python needed): `sudo apt install ./gorilla-warden_<ver>_amd64.deb`, then as your own user `gorilla-warden service install` (runs in the background, starts at boot, restarts if it fails; it waits until Gorilla Warden answers, or says why it doesn't), and as that same user `gorilla-warden setup-link --open` for the first-run setup. Upgrading the package restarts running services on the new version; `sudo apt remove gorilla-warden` stops them and puts the programs they connected back on their providers. apt never deletes your data or key: run `gorilla-warden service uninstall --purge` first if you want them gone.
 
