@@ -280,6 +280,15 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
       - run: python -m pip install -r requirements.txt
+      # the check itself comes from this workflow's own commit (main), so a fix to the check doesn't need a new
+      # release run (Dec 1: the signed Python.framework); mac-swap and the install step stay the release's own code
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          path: tip
+          sparse-checkout: packaging/mac_release_check.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Check the signed installer against the release run's, and remake SHA256SUMS and manifest.payload
         id: check
         env:
@@ -296,7 +305,7 @@ jobs:
           mkdir -p signed got
           gh release download "$TAG" -D signed -p "$P"
           gh release download "$TAG" -D got -p SHA256SUMS -p manifest.payload
-          bash packaging/mac_release_check.sh "$U" "signed/$P" | tee check.txt
+          bash tip/packaging/mac_release_check.sh "$U" "signed/$P" | tee check.txt
           python packaging/make_manifest.py mac-swap --payload got/manifest.payload --sums got/SHA256SUMS \
             --unsigned "$U" --signed "signed/$P" --out-dir new | tee swap.txt
       - name: Install the signed installer as the system service, smoke it, uninstall, purge (as the release run does)

@@ -64,11 +64,24 @@ pkgutil --expand-full "$S" "$WORK/s" >/dev/null
 for d in u s; do
   [ -d "$WORK/$d/Payload" ] && [ ! -e "$WORK/$d/Distribution" ] || fail "$d: not a plain package like the release run's"
 done
-settings() { sed -E 's/ (generator-version|installKBytes)="[^"]*"//g' "$1/PackageInfo" | xmllint --c14n - ; }
+settings() { sed -E 's/ (generator-version|installKBytes|numberOfFiles)="[^"]*"//g' "$1/PackageInfo" | xmllint --c14n - ; }
 [ "$(settings "$WORK/u")" = "$(settings "$WORK/s")" ] \
   || { diff <(settings "$WORK/u") <(settings "$WORK/s") >&2 || true; fail "package settings (PackageInfo) differ"; }
 listing() { ( cd "$1" && find . -print0 | xargs -0 stat -f '%N %Sp %Y' | LC_ALL=C sort ); }
-[ "$(listing "$WORK/u/Payload")" = "$(listing "$WORK/s/Payload")" ] || fail "file list, modes or links differ"
+# Python may come as _internal/Python.framework (0.7.0 on; gw-mac-sign.sh signs it as a bundle): signing it adds
+# exactly its version folder's _CodeSignature folder and CodeResources file, which the unsigned one doesn't have
+FW="Library/GorillaWarden/app/_internal/Python.framework"
+FWV=""
+if [ -d "$WORK/u/Payload/$FW/Versions" ]; then
+  FWV="$FW/Versions/$(cd "$WORK/u/Payload/$FW/Versions" && find . -mindepth 1 -maxdepth 1 -type d | sed 's|^\./||' | head -1)"
+  [ -f "$WORK/s/Payload/$FWV/_CodeSignature/CodeResources" ] || fail "the framework $FWV isn't signed as a bundle"
+fi
+listing "$WORK/s/Payload" | { if [ -n "$FWV" ]; then grep -v -e "^\./$FWV/_CodeSignature " -e "^\./$FWV/_CodeSignature/CodeResources "; else cat; fi; } > "$WORK/slist.txt"
+[ "$(listing "$WORK/u/Payload")" = "$(cat "$WORK/slist.txt")" ] || fail "file list, modes or links differ"
+# PackageInfo's file count: the same, plus exactly the 2 entries a signed framework adds
+nfiles() { xmllint --xpath 'string(/pkg-info/payload/@numberOfFiles)' "$1/PackageInfo"; }
+[ "$(nfiles "$WORK/s")" = "$(( $(nfiles "$WORK/u") + $([ -n "$FWV" ] && echo 2 || echo 0) ))" ] \
+  || fail "the package's file count is $(nfiles "$WORK/s"), the release run's $(nfiles "$WORK/u")"
 diff -r "$WORK/u/Scripts" "$WORK/s/Scripts" >/dev/null || fail "the install scripts differ"
 ( cd "$WORK/u/Payload" && find . -type f -print0 | xargs -0 file -h -N -F '|' ) > "$WORK/kinds.txt"
 awk -F'|' '$2 ~ /Mach-O/ {print $1}' "$WORK/kinds.txt" | LC_ALL=C sort > "$WORK/machos.txt"
@@ -90,5 +103,15 @@ while IFS= read -r f; do
   grep -q '^Timestamp=' "$WORK/d.txt" || fail "no Apple time stamp: $f"
   if cmp -s "$WORK/u/Payload/$f" "$p"; then fail "a program file is unchanged (unsigned?): $f"; fi
 done < "$WORK/machos.txt"
+if [ -n "$FWV" ]; then
+  p="$WORK/s/Payload/$FWV"
+  codesign --verify --strict "$p" 2>"$WORK/v.txt" || { cat "$WORK/v.txt" >&2; fail "codesign --verify --strict: $FWV (the bundle)"; }
+  codesign -dvv "$p" > "$WORK/d.txt" 2>&1 || fail "codesign -d: $FWV"
+  grep -qxF "Authority=$APP_ID" "$WORK/d.txt" || fail "not signed by $APP_ID: $FWV"
+  grep -qxF "TeamIdentifier=$TEAM" "$WORK/d.txt" || fail "Team ID isn't $TEAM: $FWV"
+  grep -qE '^CodeDirectory .*flags=0x[0-9a-f]*\(runtime\)' "$WORK/d.txt" || fail "no hardened runtime: $FWV"
+  grep -q '^Timestamp=' "$WORK/d.txt" || fail "no Apple time stamp: $FWV"
+  ok "4 the framework $FWV checks as a bundle: same signer, Team ID, hardened runtime, time stamp, verify --strict"
+fi
 ok "4 all $N program files: $APP_ID, Team ID $TEAM, hardened runtime, time stamp, verify --strict"
 echo "RESULT PASS $NAME $(shasum -a 256 "$S" | cut -d' ' -f1)"

@@ -121,6 +121,13 @@ class PublishWorkflowTest(unittest.TestCase):
         check = self.runs["Check the signed installer against the release run's, and remake SHA256SUMS and manifest.payload"]
         self.assertIn('gh run download "$RUN_ID" -n bundle-macos', check)
         self.assertLess(check.index("mac_release_check.sh"), check.index("make_manifest.py mac-swap"))
+        # Dec 1: the check comes from the workflow's own commit (a fix to it needs no new release run)
+        self.assertIn('bash tip/packaging/mac_release_check.sh "$U" "signed/$P"', check)
+        mac_job = self.text[self.text.index("\n  mac:\n"):]
+        tip = mac_job[mac_job.index("path: tip") - 200:mac_job.index("path: tip") + 160]
+        self.assertIn("ref: ${{ github.sha }}", tip)
+        self.assertIn("sparse-checkout: packaging/mac_release_check.sh", tip)
+        self.assertIn("persist-credentials: false", tip)
         self.assertNotIn("gh release upload", check)
         up = self.runs["New SHA256SUMS and manifest.payload on the draft (their old .sig files removed)"]
         self.assertLess(up.index("delete-asset"), up.index("gh release upload"))
