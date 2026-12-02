@@ -103,6 +103,39 @@ class PublishWorkflowTest(unittest.TestCase):
         self.assertIn("delete-asset \"$TAG\" manifest.payload.sig", resign)
         self.assertNotIn("manifest.json\" --clobber", resign)          # the live file stays until attach
 
+    @unittest.skipUnless(shutil.which("bash") and os.name != "nt", "needs bash")
+    def test_attach_succeeds_on_a_published_release_too(self):
+        """Dec 2 halt drill (dev run 46969187083): attach on a published release uploaded manifest.json, then failed
+        on its summary's last line (`[ "$DRAFT" = true ] && echo`, exit 1 when false). The step runs here as GitHub
+        runs it (bash -e), with stand-ins for gh and python that only record what they were asked."""
+        import tempfile
+        attach = self.runs["Attach the signed manifest.json (signatures checked as installs check them)"]
+        for draft in ("true", "false"):
+            with tempfile.TemporaryDirectory() as d:
+                bin_ = os.path.join(d, "bin")
+                os.mkdir(bin_)
+                for tool, body in (("gh", 'echo "gh $*" >> "$LOG"\n'
+                                          'if [ "$1 $2" = "release download" ]; then\n'
+                                          '  dir=.; prev=""; for a in "$@"; do [ "$prev" = -D ] && dir=$a; prev=$a; done\n'
+                                          '  mkdir -p "$dir"; for f in manifest.payload manifest.payload.sig SHA256SUMS'
+                                          ' SHA256SUMS.sig; do : > "$dir/$f"; done\nfi\n'
+                                          'if [ "$1 $2" = "release view" ]; then echo v0.0.1; fi\n'),
+                                   ("python", 'echo "python $*" >> "$LOG"\ncat > /dev/null\necho "checked"\n')):
+                    with open(os.path.join(bin_, tool), "w") as f:
+                        f.write("#!/bin/sh\n" + body)
+                    os.chmod(os.path.join(bin_, tool), 0o755)
+                env = {"PATH": bin_ + os.pathsep + os.environ["PATH"], "LOG": os.path.join(d, "log"),
+                       "TAG": "v0.0.1", "DRAFT": draft, "GITHUB_STEP_SUMMARY": os.path.join(d, "summary")}
+                r = subprocess.run(["bash", "-e", "-c", attach], cwd=d, env=env, capture_output=True, text=True,
+                                   stdin=subprocess.DEVNULL)
+                self.assertEqual(r.returncode, 0, (draft, r.stdout, r.stderr))
+                with open(env["LOG"]) as f:
+                    self.assertIn("gh release upload v0.0.1 got/manifest.json --clobber", f.read())
+                with open(env["GITHUB_STEP_SUMMARY"]) as f:
+                    summary = f.read()
+                self.assertIn(f"manifest.json attached to v0.0.1 (draft: {draft})", summary)
+                self.assertEqual("press Publish on the draft" in summary, draft == "true")
+
     def test_mac_takes_kens_signed_installer(self):
         """publish -> mac (the initech's OK, Nov 25; built Nov 29): its own macOS job, same approval, checks before it
         changes anything, and the install smoke is the release run's own."""

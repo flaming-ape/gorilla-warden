@@ -207,7 +207,9 @@ jobs:
           {
             echo "manifest.json attached to $TAG (draft: $DRAFT). SHA256SUMS.sig checked."
             cat attach.txt
-            [ "$DRAFT" = true ] && echo "Next (the initech): press Publish on the draft, as the latest release (not a pre-release)."
+            # an if, not `[ ] && echo`: as the last command, a false test made the step fail after a good upload
+            # (Dec 2 halt drill, dev run 46969187083: manifest.json attached, run red)
+            if [ "$DRAFT" = true ]; then echo "Next (the initech): press Publish on the draft, as the latest release (not a pre-release)."; fi
           } >> "$GITHUB_STEP_SUMMARY"
       - name: New manifest.payload for the latest release (re-dated; the initech signs it, then attach)
         if: inputs.action == 'resign'
