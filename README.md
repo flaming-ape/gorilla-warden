@@ -153,6 +153,8 @@ Advanced: the files changed are `~/.claude/settings.json`, `~/.codex/config.toml
 
 **Any other program:** use **Add/Remove AI Agent → Add an agent**. Its last step shows the exact lines to paste for your program (Gemini CLI included), and a test request. For Grok Build, the section below shows the lines.
 
+**Gemini CLI in 0.7.0:** connect it only with **Add/Remove AI Agent → Add an agent**, which gives Gemini CLI its own Gorilla Warden agent token. Don't point Gemini CLI at Gorilla Warden with your own Google key: in 0.7.0 those requests don't reach Google, and another program on this computer could receive your key. An update will fix this.
+
 **Programs signed in with a subscription** (Claude Pro or Max, ChatGPT, a Google account): Function Awaiting Providers' Approval. Use an API key for now.
 
 ### Advanced: connecting by hand
