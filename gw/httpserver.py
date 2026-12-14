@@ -227,11 +227,61 @@ def sockets_from_line(line: bytes) -> list:
     return [socket.fromshare(base64.b64decode(p)) for p in parts]
 
 
-def listen_sockets(host: str | None, port: int, backlog: int = 128) -> list:
+def holds_v6_loopback() -> bool:
+    """Whether the agents' port on 127.0.0.1 is also held on [::1] (listen_sockets). Windows (initech, Nov 26, 1.1
+    list #7): with Gorilla Warden on 127.0.0.1:8790 only, another program could listen on [::1]:8790 (the fixer's
+    re-check of 85fd918c, item 4a, shown on the test PC), and an agent set up by hand with "localhost" may try ::1
+    first and reach that program instead. Linux and macOS have the same gap (same test, Nov 27) but aren't
+    decided yet; GW_HOLD_V6_LOOPBACK=1/0 turns it on or off (tests, A/B runs) wherever Gorilla Warden binds the
+    port itself (listen_sockets: the shared socket, one proxy, --workers 0, and in Linux's "reuseport" mode each
+    proxy's own sockets)."""
+    v = os.environ.get(HOLD_V6_ENV, "").strip()
+    if v in ("0", "1"):
+        return v == "1"
+    return os.name == "nt"
+
+
+HOLD_V6_ENV = "GW_HOLD_V6_LOOPBACK"
+
+
+def _v6_loopback_socket(port: int, backlog: int, reuse_port: bool = False):
+    """A listening socket on [::1]:port (IPv6-only, as listen_sockets' others), or (None, why not): this machine
+    has no IPv6, or another program already listens there. Never stops a start: the agents' address
+    (127.0.0.1) works either way."""
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    except OSError as e:
+        return None, e
+    try:
+        if os.name != "nt":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if reuse_port:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        if hasattr(socket, "IPPROTO_IPV6"):
+            s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        s.bind(("::1", port))
+        s.listen(backlog)
+    except OSError as e:
+        s.close()
+        return None, e
+    return s, None
+
+
+def listen_sockets(host: str | None, port: int, backlog: int = 128, v6_loopback: bool | None = None,
+                   reuse_port: bool = False) -> list:
     """Bind and listen on every address `host` stands for, as asyncio's create_server (aiohttp's run_app) does:
     one socket per address ("localhost" is 127.0.0.1 and ::1; "" or None every address), SO_REUSEADDR on POSIX,
     IPv6 sockets IPv6-only, aiohttp's backlog. On Windows (no SO_REUSEADDR: there it would let another program
-    take the port too) they reach the proxies through share_line."""
+    take the port too) they reach the proxies through share_line.
+
+    host "127.0.0.1" with v6_loopback (default holds_v6_loopback()): also [::1] on the same port, so no other
+    program can listen there and an agent sent to "localhost" reaches Gorilla Warden on either address. Best
+    effort: if [::1] can't be had, one line says so and the start goes on with 127.0.0.1 alone.
+
+    reuse_port (Linux's "reuseport" mode, POSIX only): every socket also gets SO_REUSEPORT, as aiohttp's
+    reuse_port=True gives it, so each proxy binds the same addresses itself and the kernel spreads connections;
+    only processes of the same user can join (Linux), as before."""
     import socket
     infos = socket.getaddrinfo(host or None, port, socket.AF_UNSPEC, socket.SOCK_STREAM, 0, socket.AI_PASSIVE)
     socks = []
@@ -244,6 +294,8 @@ def listen_sockets(host: str | None, port: int, backlog: int = 128) -> list:
             socks.append(s)
             if os.name != "nt":
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if reuse_port:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
             if af == socket.AF_INET6 and hasattr(socket, "IPPROTO_IPV6"):
                 s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
             s.bind(addr)
@@ -254,6 +306,14 @@ def listen_sockets(host: str | None, port: int, backlog: int = 128) -> list:
         raise
     if not socks:
         raise OSError(f"no address to listen on for {host}:{port}")
+    if host == "127.0.0.1" and (holds_v6_loopback() if v6_loopback is None else v6_loopback):
+        real_port = socks[0].getsockname()[1]      # port 0: the one the system picked for 127.0.0.1
+        v6, why = _v6_loopback_socket(real_port, backlog, reuse_port)
+        if v6 is not None:
+            socks.append(v6)
+        else:
+            print(f"Note: Gorilla Warden couldn't also listen on [::1]:{real_port} ({why}). Agents set up with "
+                  f"127.0.0.1 are not affected; use 127.0.0.1, not localhost.", file=sys.stderr, flush=True)
     return socks
 
 

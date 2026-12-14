@@ -103,6 +103,103 @@ class MacPostinstall(_MacScript):
         open(old + "/uninstall.sh", "w").close()
         return old
 
+    def leftovers(self, listed=True):
+        """_internal as an upgrade over an older version leaves it: the new package's files (one a link to a folder,
+        as Python.framework's Versions/Current) plus what only the older version had."""
+        i = self.app + "/_internal"
+        os.makedirs(i + "/Python.framework/Versions/3.14")
+        os.makedirs(i + "/gone/deeper")
+        for n in ("keep.so", "Python.framework/Versions/3.14/Python", "libpython3.14.dylib", "gone/deeper/old.pyd"):
+            open(f"{i}/{n}", "w").close()
+        os.symlink("3.14", i + "/Python.framework/Versions/Current")
+        os.symlink("keep.so", i + "/old-link")
+        kept = ["_internal", "_internal/keep.so", "_internal/Python.framework", "_internal/Python.framework/Versions",
+                "_internal/Python.framework/Versions/3.14", "_internal/Python.framework/Versions/3.14/Python",
+                "_internal/Python.framework/Versions/Current"]
+        if listed:
+            with open(f"{self.app}/{make_macos_pkg.FILES}", "w") as f:
+                f.write(make_macos_pkg.payload_list_text(kept))
+        return i
+
+    def test_an_upgrade_removes_what_only_the_earlier_version_had(self):
+        # Mac mini, Dec 1: 0.6.4's libpython3.14.dylib stayed in _internal after the 0.7.0 package
+        i = self.leftovers()
+        r, calls = self.run_post()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for n in ("libpython3.14.dylib", "gone/deeper/old.pyd", "old-link"):
+            self.assertFalse(os.path.lexists(f"{i}/{n}"), n)
+            self.assertIn(f"removed _internal/{n} (left by an earlier version)", r.stdout)
+        self.assertFalse(os.path.exists(i + "/gone"))
+        for n in ("keep.so", "Python.framework/Versions/3.14/Python"):
+            self.assertTrue(os.path.isfile(f"{i}/{n}"), n)
+        self.assertEqual(os.readlink(i + "/Python.framework/Versions/Current"), "3.14")
+        self.assertTrue(os.path.isfile(f"{self.app}/{make_macos_pkg.FILES}"))
+        # before the service restarts on the new program
+        self.assertLess(r.stdout.index("removed _internal/"), r.stdout.index("install says"))
+
+    def test_the_signature_signing_adds_to_a_listed_bundle_is_kept(self):
+        # Mac mini, Dec 2: the list comes from the unsigned build; the initech's signing then adds
+        # Python.framework/Versions/3.14/_CodeSignature/CodeResources. Removing it breaks the framework's signature.
+        i = self.leftovers()
+        sig = i + "/Python.framework/Versions/3.14/_CodeSignature"
+        os.makedirs(sig)
+        open(sig + "/CodeResources", "w").close()
+        gone = i + "/gone/_CodeSignature"          # an old bundle's own signature goes with it
+        os.makedirs(gone)
+        open(gone + "/CodeResources", "w").close()
+        r, _ = self.run_post()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.isfile(sig + "/CodeResources"))
+        self.assertNotIn("_CodeSignature", r.stdout.replace("gone/_CodeSignature", ""))
+        self.assertFalse(os.path.exists(i + "/gone"))
+        self.assertFalse(os.path.exists(i + "/libpython3.14.dylib"))
+
+    def test_no_list_removes_nothing(self):
+        # a package older than this step, or a list removed by hand: nothing in _internal is touched
+        i = self.leftovers(listed=False)
+        r, _ = self.run_post()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for n in ("libpython3.14.dylib", "gone/deeper/old.pyd", "old-link", "keep.so"):
+            self.assertTrue(os.path.lexists(f"{i}/{n}"), n)
+        self.assertNotIn("removed", r.stdout)
+        self.assertIn("list of its own files is missing or damaged", r.stdout)
+
+    def test_an_empty_or_damaged_list_removes_nothing(self):
+        # The fixer's audit F-003 (Dec 8; the initech: fix in 0.8.0): an empty list removed every file of the new version in
+        # _internal. Empty, cut short (with or without its last line), a wrong count, or not a list at all: as no list
+        whole = make_macos_pkg.payload_list_text(["_internal", "_internal/keep.so", "_internal/Python.framework"])
+        for name, text in [("empty", ""), ("cut short", whole[:len(whole) // 2]),
+                           ("cut at a line end", whole.split("#end")[0]),
+                           ("cut inside the last line", whole[:-2]),
+                           ("count wrong", whole.replace("#end 3", "#end 2")),
+                           ("count not a number", whole.replace("#end 3", "#end 3x")),
+                           ("count missing", whole.replace("#end 3", "#end ")),
+                           ("only the last line", "#end 0\n"), ("garbage", "\x00\xff junk\n")]:
+            with self.subTest(name):
+                i = self.leftovers(listed=False)
+                with open(f"{self.app}/{make_macos_pkg.FILES}", "w", encoding="latin-1") as f:
+                    f.write(text)
+                r, _ = self.run_post()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                for n in ("libpython3.14.dylib", "gone/deeper/old.pyd", "old-link", "keep.so",
+                          "Python.framework/Versions/3.14/Python"):
+                    self.assertTrue(os.path.lexists(f"{i}/{n}"), n)
+                self.assertNotIn("removed", r.stdout)
+                self.assertIn("list of its own files is missing or damaged", r.stdout)
+                shutil.rmtree(i)
+
+    def test_a_linked_internal_folder_is_left_alone(self):
+        real = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(real)
+        open(real + "/someone-elses", "w").close()
+        os.symlink(real, self.app + "/_internal")
+        with open(f"{self.app}/{make_macos_pkg.FILES}", "w") as f:
+            f.write("_internal/keep.so\n")      # the link itself not listed: still left
+        r, _ = self.run_post()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(real + "/someone-elses"))
+        self.assertTrue(os.path.islink(self.app + "/_internal"))
+
     def test_system_install_moves_the_signed_in_users_install_then_asks_for_the_password(self):
         r, calls = self.run_post()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -442,6 +539,42 @@ class WindowsUninstallerDeletes(unittest.TestCase):
         for folder in ("$APPDATA\\GorillaWarden", "$INSTDIR\\_internal", "$INSTDIR\\versions"):
             self.assertIn(f'!insertmacro RemoveTree "{folder}"', nsi)
 
+
+
+class PayloadFilesList(unittest.TestCase):
+    def test_lists_every_path_under_internal_and_not_into_linked_folders(self):
+        app = tempfile.mkdtemp(prefix="gw-macfiles-")
+        self.addCleanup(shutil.rmtree, app, True)
+        os.makedirs(app + "/_internal/Python.framework/Versions/3.14/lib")
+        open(app + "/_internal/Python.framework/Versions/3.14/lib/x.so", "w").close()
+        open(app + "/gorilla-warden", "w").close()
+        if os.name != "nt":
+            os.symlink("3.14", app + "/_internal/Python.framework/Versions/Current")
+        make_macos_pkg.write_payload_files(app)
+        with open(os.path.join(app, make_macos_pkg.FILES), encoding="utf-8") as f:
+            rows = f.read().splitlines()
+        want = ["_internal", "_internal/Python.framework", "_internal/Python.framework/Versions",
+                "_internal/Python.framework/Versions/3.14", "_internal/Python.framework/Versions/3.14/lib",
+                "_internal/Python.framework/Versions/3.14/lib/x.so"]
+        if os.name != "nt":
+            want.append("_internal/Python.framework/Versions/Current")
+        self.assertEqual(rows, sorted(want) + [f"#end {len(want)}"])
+
+
+class WindowsUpgradeRemovesOldProgramFiles(unittest.TestCase):
+    """Windows test PC, Dec 1: an upgrade copied the new files over the old ones, so 44 files only the older versions
+    had stayed, and the upgraded service still loaded one of them (_internal\\ucrtbase.dll)."""
+
+    def test_old_program_folder_goes_after_the_service_stops_and_before_the_copy(self):
+        with open(os.path.join(ROOT, "packaging", "windows", "installer.nsi"), encoding="utf-8") as f:
+            nsi = f.read()
+        section = nsi[nsi.index('Section "${APP}"'):]
+        section = section[:section.index("SectionEnd")]
+        stop = section.index("Call RemoveService")
+        clear = section.index('!insertmacro RemoveTree "$INSTDIR\\_internal"')
+        copy = section.index("File /r ")
+        self.assertLess(stop, clear)
+        self.assertLess(clear, copy)
 
 
 class WindowsStartMenuNames(unittest.TestCase):

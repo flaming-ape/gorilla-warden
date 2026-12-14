@@ -150,6 +150,23 @@ def confirm(title: str, text: str, run=subprocess.run) -> bool:
     return r.returncode == 0 and "Connect anyway" in (r.stdout or "")
 
 
+def ask_delete(title: str, text: str, run=subprocess.run) -> str | None:
+    """"Uninstall Gorilla Warden..."'s warning window: macOS's own dialog with a box to type in, Cancel the default
+    button (title and text as arguments, never pasted into the script). What was typed after Uninstall; None for
+    Cancel (or no dialog)."""
+    try:
+        r = run(["osascript", "-e", "on run argv", "-e",
+                 'set r to display dialog (item 2 of argv) with title (item 1 of argv) default answer "" buttons '
+                 '{"Cancel", "Uninstall"} default button "Cancel" cancel button "Cancel" with icon stop', "-e",
+                 'if button returned of r is "Uninstall" then return "typed:" & (text returned of r)', "-e",
+                 'return ""', "-e", "end run", title, text],
+                timeout=600, check=False, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = (r.stdout or "").rstrip("\n")
+    return out[len("typed:"):] if r.returncode == 0 and out.startswith("typed:") else None
+
+
 def single(folder: str):
     """One tray per user, like the Windows mutex and the Linux bus name: an open, locked file in the data folder,
     or None when another tray holds it."""
@@ -211,11 +228,12 @@ def run(proxy_url: str, ui_url: str, log_dir: str | None = None) -> int:     # p
     bar = MenuBar(state)
     notices = programs = None
     if for_system_service(folder):
-        from .tray import start_set_password, start_update_now, update_now_command_mac
+        from .tray import start_set_password, start_uninstall, start_update_now, update_now_command_mac
         state.set_password = lambda: start_set_password(tell, tlog)        # Initech, Nov 18 (3a)
         programs = ProgramsSender(state, ui_url, tlog,       # the dashboard's Programs page (gw/ui.py)
                                   on_update=lambda v: start_update_now(v, tell, tlog,       # and Update now
                                                                        command=update_now_command_mac))
+        state.uninstall = lambda: start_uninstall(ask_delete, tell, tlog)    # 1.1 item #1 (initech, Nov 29)
         from .alerts import desktop_sender
         send = desktop_sender(ui_url)
         if send:

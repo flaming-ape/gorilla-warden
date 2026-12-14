@@ -132,6 +132,8 @@ This removes everything: the program, the background service, your settings, sav
    ```
    If someone else on this computer also installed Gorilla Warden, they do steps 2 and 3 from their own login.
 
+If you moved Gorilla Warden's data folder (with `XDG_DATA_HOME`): an uninstall for the whole computer (`--system`) doesn't put back the programs you connected, and step 3 doesn't remove that folder. So before step 2, click the Gorilla Warden icon → **Disconnect all**, and after step 3, delete the `gorilla-warden` folder inside the folder you moved it to.
+
 Advanced: installed with `--system`: in step 2 use `| sudo sh -s -- --uninstall --system --purge`, and in step 3 `sudo sh -c 'rm -rf /home/*/.local/share/gorilla-warden'`. Installed from the .deb: as each user `gorilla-warden service uninstall --purge`, then `sudo apt purge gorilla-warden`, then step 3. Linux keeps Gorilla Warden's start-up and error lines in the system log until the system clears them (no prompts, answers or keys are in them).
 
 Advanced (Windows): data in `%ProgramData%\GorillaWarden`; silent uninstall `uninstall.exe /S /PURGE`; a service you installed yourself with `--data-dir` is removed with `gorilla-warden service uninstall --purge` (as administrator) before uninstalling.
@@ -152,8 +154,6 @@ If Gorilla Warden isn't running, connected programs can't reach their provider: 
 Advanced: the files changed are `~/.claude/settings.json`, `~/.codex/config.toml`, `~/.hermes/config.yaml` (Hermes: Linux and macOS, dashboard only, when it uses its own OpenAI-compatible address such as a local Ollama: Gorilla Warden adds a connection to that address and sends Hermes's agent there) and user environment variables for Python apps using the Anthropic or OpenAI SDKs (macOS: a marked block in `~/.zshenv` and in bash's login file, read by programs started from a new Terminal window, not by apps started from Finder or the Dock). The program's address becomes its own agent address (`/a/default/<program>`); backups are in the data folder (`backups/`). The tray menu lists the same programs on Linux and macOS too. From a terminal: `gorilla-warden connect status | connect <program> | disconnect <program>|--all`.
 
 **Any other program:** use **Add/Remove AI Agent → Add an agent**. Its last step shows the exact lines to paste for your program (Gemini CLI included), and a test request. For Grok Build, the section below shows the lines.
-
-**Gemini CLI in 0.7.0:** connect it only with **Add/Remove AI Agent → Add an agent**, which gives Gemini CLI its own Gorilla Warden agent token. Don't point Gemini CLI at Gorilla Warden with your own Google key: in 0.7.0 those requests don't reach Google, and another program on this computer could receive your key. An update will fix this.
 
 **Programs signed in with a subscription** (Claude Pro or Max, ChatGPT, a Google account): Function Awaiting Providers' Approval. Use an API key for now.
 
@@ -179,7 +179,7 @@ Agents and tools checked through Gorilla Warden, with the version checked and ho
 
 | Agent or tool | Version | Checked how |
 |---|---|---|
-| Claude Code | 2.1.314 | Our own crew's daily work since Oct 1, real model (on an API key since Oct 31) |
+| Claude Code | 2.1.314 | Real Anthropic API key through Warden, Oct 31–Nov 7 (582 requests) |
 | Codex CLI | 0.165.0 | Real program through Warden with a real OpenAI API key (Nov 9, gpt-6-luna and gpt-5.6-luna, Responses API, streamed): small coding jobs finished (a bug fixed and checked, a shell command, a new file), Warden's token counts equal Codex's own, a spend limit stopped the agent before going over, the loop stop ended a run repeating the same failing call, OpenAI's rate limits read. Codex's current models need its `codex-code-mode-host` program, which the npm package includes and the bare release binary doesn't. Also a local Ollama model (0.160.0, `harness/real_codex.py`) |
 | Gemini CLI | 0.66.0 | Real binary through Warden, API-key login (`harness/real_gemini_cli.py`, test provider). With a real Google key (Nov 2, gemini-3.5-flash-lite, free tier, $0.0074): answer, a file-reading task, a refused model, the spend limit, Warden's token count equal to Gemini CLI's own (8,477); the loop stop on the test provider only |
 | Hermes Agent | Oct 2026 checkout | Our own crew's daily work since Oct 1 on a local Ollama model; connect and disconnect (`harness/real_hermes.py`) |
@@ -215,14 +215,13 @@ The same list is in the app under **Settings → Known limits**.
 - **New agent names get the Limits for all agents.** A program can start helper agents or run under a new name. Each new name gets the Limits for all agents (Limits tab). Gorilla Warden sets these for you: a $50-a-day total at setup, and when you add your first agent, new names get that agent's limits. If you clear the limits for new names, they have none of their own; only the total, if it is still set, applies.
 - **The loop stop catches an agent repeating the same tool calls and getting the same results** (any result: an error, "pending" or nothing). One call is stopped at its 6th identical result. A cycle of 2 or 3 calls is stopped after 6 turns. A cycle of 4 to 6 calls is stopped after going round twice. It doesn't catch a cycle of 7 or more calls, or an agent trying different things that all fail. Spend limits are the backstop: set one on every agent.<br>
   An agent waiting on a status that never changes can be stopped too. If that's expected, release it (Active AI Agents → Release) or raise its loop number.<br>
-  <small>Advanced: loop_threshold in gorilla-warden.toml (default 6, for all agents or one agent). Several calls in one turn count as one turn.</small>
+  <small>Advanced: the number 6 can be changed in the settings file (loop_threshold), for all agents or one agent. Several tool calls in one turn count as one.</small>
 - **Subscriptions: not supported yet.** Function awaiting providers' approval. API keys only.
 - **When Disarmed (Watch only), Gorilla Warden watches and alerts, but doesn't stop, trim or change anything.**
 - **Gorilla Warden only sees what is sent through it.** It doesn't see subscription sign-ins, desktop apps, AI in a browser or a phone app, agents on other computers, or programs that call a provider directly.
 - **An agent running as you can take a program out of Gorilla Warden.** Connecting a program only changes where it sends its requests, in the program's own settings file. An agent can change that back and send requests straight to the provider. A dashboard password can't prevent this. It only works if the program has a real provider key or sign-in, so where you can, give agents a Gorilla Warden agent token instead of the real key.
 - **On Windows, the protection relies on Windows asking before a program gets administrator rights.** If Windows is set to never ask, an agent running on an administrator account could change Gorilla Warden's settings or stop it. To keep Windows asking: Start menu → type **UAC** → **Change User Account Control settings** → any setting except **Never notify.**<br>
-  <small>Advanced: User Account Control off, or ConsentPromptBehaviorAdmin = 0 (approve without asking).</small>
-- **On Windows, uninstalling disconnects only your own agents.** If other people use this PC and connected agents through Gorilla Warden, each of them should click the Gorilla Warden icon next to the clock → **Disconnect all** before it is uninstalled. Otherwise their agents keep sending requests to Gorilla Warden after it's gone, and fail.
+  <small>Advanced: this applies when User Account Control is off, or set to approve administrator rights without asking (ConsentPromptBehaviorAdmin = 0).</small>
 - **Costs are estimates** from Gorilla Warden's price table, not the provider's bill. They can differ when a provider changes its prices before the table is updated, or bills something the table doesn't price yet.
 - **Requests to xAI:** Gorilla Warden removes xAI's retired Live Search setting, which xAI now refuses, so grok-cli works. Nothing else in the request changes, and subscription traffic is never touched.
 - **Updates restart Gorilla Warden.** It's down for a second or two (in our tests: under 1 on a Mac and on Linux, about 2 on Windows), or up to 10 seconds if an answer is still coming in. Agents' requests wait or fail during that time, and an answer still in progress is cut off.
@@ -263,6 +262,7 @@ db = "gw.db"
 [upstreams]
 anthropic = "https://api.anthropic.com"
 openai = "https://api.openai.com"
+google = "https://generativelanguage.googleapis.com"
 allow_nonlocal = true            # required to reach a real provider
 
 [rules]                          # lossless bloat trimming + loop stop
@@ -332,6 +332,8 @@ Advanced (builds made from the source only): pass-through is off unless `[subscr
 Gorilla Warden's connections to providers (and the connection test, the daily check and alert email) have their certificates checked by the operating system, the same way your browser does: Windows' own certificate store (which fetches a missing root certificate from Windows Update when a site needs one), the macOS Keychain, or the system's CA file on Linux. So if your company inspects HTTPS traffic and its root certificate is installed on the computer for the browser, Gorilla Warden accepts it too; nothing to configure. On Linux the CA file is read when Gorilla Warden starts, so restart it after adding a root certificate (Windows and macOS are asked on every new connection). If a provider's certificate is refused, the error says so in plain words and names the address. The startup output says which checker is in use (`Certificates: checked by the operating system`).
 
 **A company web proxy:** if this computer can reach the internet only through a proxy, add it under `[server]` in the settings file, as `outbound_proxy = "http://<proxy name>:3128"` (the address and port your browser or IT uses), and restart Gorilla Warden. Provider requests, *Test connection* and the daily check then go through it; addresses on this computer (a local model server, the test stand-in) don't. The startup output shows it (`Outbound proxy: ...`). Gorilla Warden doesn't read `HTTPS_PROXY` or the Windows proxy setting, and can't sign in to a proxy that asks for a user name and password (the error says "it asks for a sign-in"); alert email doesn't use the proxy.
+
+**A slow local model:** Gorilla Warden gives up on a request when the provider sends nothing for 10 minutes (the same wait the OpenAI and Anthropic tools use), and the agent gets an error saying so. If your agent waits longer on its own and your model can be that slow (for example a big model on a computer without a graphics card), add `provider_wait_s = 1800` (seconds) under `[server]` in the settings file and restart Gorilla Warden.
 
 ## Alerts
 

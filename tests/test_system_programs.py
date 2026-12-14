@@ -115,6 +115,25 @@ class EndpointTest(UIBase):
             self.assertEqual((await self.j("POST", "/local/programs", report(), headers=TRAY))[0], 404)
         self.assertEqual((await self.onboard())["progress"], [])
 
+    async def test_a_report_arriving_in_pieces_is_read_whole(self):
+        import asyncio
+        body = json.dumps(report()).encode()
+
+        async def slowly():           # the body comes in three pieces (one read() gives only what has arrived)
+            for i in range(3):
+                yield body[i * len(body) // 3:(i + 1) * len(body) // 3]
+                await asyncio.sleep(0.05)
+        r = await self.c.post("/local/programs", data=slowly(), headers={**TRAY, "Content-Type": "application/json"})
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertEqual({p["kind"] for p in (await self.onboard())["progress"]}, {"python-apps"})
+
+    async def test_a_report_without_a_stated_length_over_the_limit_is_refused(self):
+        async def endless():
+            for _ in range(gw_ui.UI.SYS_REPORT_MAX // 4096 + 2):
+                yield b" " * 4096
+        r = await self.c.post("/local/programs", data=endless(), headers={**TRAY, "Content-Type": "application/json"})
+        self.assertEqual(r.status, 413)
+
     async def test_only_known_kinds_and_words_kept(self):
         rep = report(programs={"claude-code": {"found": "yes", "signin": "a-token-value", "connected": 1},
                                "not-a-program": {"found": True}},

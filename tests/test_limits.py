@@ -202,7 +202,8 @@ class NoOutboundCallsTest(unittest.TestCase):
                "127.0.0.1", "localhost", "www.w3.org",
                "schemas.microsoft.com",   # w3.org: SVG namespace; microsoft: the update task's XML namespace
                "address-reset.invalid"}   # gw/sysmove.py RESET_URL: never resolves (RFC 2606); the proxy refuses it
-    DAILY_CHECK = {"github.com"}     # only in gw/updatecheck.py
+    # only in gw/updatecheck.py; raw.githubusercontent.com: the update-file branch (1.1 #11, audit/NETWORK.md)
+    DAILY_CHECK = {"github.com", "raw.githubusercontent.com"}
     # the sign-in page's help link, opened only when the user clicks it; the dashboard itself fetches nothing there
     HELP_LINK = "https://github.com/flaming-ape/gorilla-warden/issues"
     # the "support us" link (initech, Nov 11): opened only when clicked, in index.html (header) and ui.py (the same URL

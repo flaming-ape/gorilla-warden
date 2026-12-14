@@ -266,6 +266,12 @@ Section "${APP}"
   DetailPrint "Stopping any earlier ${APP} service (your settings are kept)..."
   Call RemoveService
 
+!ifndef UNINST_STUB
+  ; the earlier version's program files go first: copying over them left every file the new version no longer has,
+  ; and the program still loaded some of them (Windows test PC, Dec 1: 0.6.x's _internal\ucrtbase.dll stayed and
+  ; was loaded by the upgraded 0.7.0 service). Only the program's own folder; settings live elsewhere.
+  !insertmacro RemoveTree "$INSTDIR\_internal"
+!endif
   SetOutPath "$INSTDIR"
 !ifndef UNINST_STUB
   File /r /x install.bat /x uninstall.bat "${SRC}\*.*"
@@ -370,14 +376,15 @@ SectionEnd
 Section "un.${APP}" SecUnApp
   SectionIn RO
   SetShellVarContext all
-  ; programs connected from the tray go straight to their providers again (this user's connections; another
-  ; user's tray offers Disconnect all for theirs)
+  ; programs connected from the tray go straight to their providers again: this user's, and every other user's of
+  ; this PC (their files and their own registry settings, as on macOS and Linux; gw/connect.py disconnect_every_user)
   DetailPrint "Disconnecting agents connected by ${APP}..."
-  nsExec::ExecToLog '"$INSTDIR\gorilla-warden.exe" connect disconnect --all'
+  nsExec::ExecToLog '"$INSTDIR\gorilla-warden.exe" connect disconnect --all --every-user'
   Pop $0
   DetailPrint "Stopping and removing the ${APP} service..."
   Call un.RequestKeyPurge
   Call un.RemoveService
+  Call un.RemoveUserFolders
   DeleteRegValue HKLM "${RUN_KEY}" "GorillaWardenTray"
   DeleteRegValue HKCU "${RUN_KEY}" "GorillaWardenTray"
   DeleteRegKey HKLM "${LINK_KEY}"
@@ -450,11 +457,30 @@ Function un.RequestKeyPurge
       ${EndIf}
       IntOp $1 $1 + 1
       ${If} $1 > 40
-        DetailPrint "${APP} is slow to stop, so its encryption key may stay in Windows' password store. The keys it protected are deleted, so it can't unlock anything. (Advanced: the master key in the service account's Credential Manager.)"
         ${Break}
       ${EndIf}
       Sleep 500
     ${Loop}
+    ; still asked (slow to stop, or the service wasn't running): a one-time task as the service's account deletes
+    ; it instead (audit 2 F-004, gw/service.py purge_key_as_system)
+    ${If} ${FileExists} "$APPDATA\GorillaWarden\purge-key.request"
+      nsExec::ExecToLog '"$INSTDIR\gorilla-warden.exe" service purge-key --data-dir "$APPDATA\GorillaWarden"'
+      Pop $0
+      ${If} $0 != 0
+        DetailPrint "${APP} is slow to stop, so its encryption key may stay in Windows' password store. The keys it protected are deleted, so it can't unlock anything. (Advanced: the master key in the service account's Credential Manager.)"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; deleting everything (1.1, initech, Nov 29: nothing left behind): each user's own folder too (tray log, list of connected
+; programs, backups of their settings files), now that every tray is stopped (un.RemoveService). Kept for a user whose
+; connections couldn't all be undone (gw/connect.py remove_user_folders). The program files are still there here
+Function un.RemoveUserFolders
+  ${If} ${SectionIsSelected} ${SecUnData}
+    DetailPrint "Deleting each user's own ${APP} folder..."
+    nsExec::ExecToLog '"$INSTDIR\gorilla-warden.exe" connect disconnect --all --every-user --remove-folders'
+    Pop $0
   ${EndIf}
 FunctionEnd
 

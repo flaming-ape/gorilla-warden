@@ -408,6 +408,33 @@ def confirm_dialog(which=shutil.which, run=subprocess.run):
     return None
 
 
+def ask_delete_dialog(which=shutil.which, run=subprocess.run):
+    """ask_delete(title, text) for "Uninstall Gorilla Warden..." (1.1, initech, Nov 29): a window with the initech's text and a
+    box to type in, Uninstall and Cancel (zenity, else kdialog). What was typed after Uninstall; None for Cancel or
+    the window's X. None when neither is installed: the tray then has no such row."""
+    zen, kde = which("zenity"), which("kdialog")
+    if zen:
+        def ask(title, text):
+            try:
+                r = run([zen, "--entry", "--title", title, "--text", text, "--ok-label", "Uninstall",
+                         "--cancel-label", "Cancel", "--width", "460"],
+                        check=False, timeout=600, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            except (OSError, subprocess.SubprocessError):
+                return None
+            return (r.stdout or "").rstrip("\n") if r.returncode == 0 else None
+        return ask
+    if kde:
+        def ask(title, text):
+            try:
+                r = run([kde, "--title", title, "--inputbox", text, ""], check=False, timeout=600,
+                        stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            except (OSError, subprocess.SubprocessError):
+                return None
+            return (r.stdout or "").rstrip("\n") if r.returncode == 0 else None
+        return ask
+    return None
+
+
 def serve(conn, item: TrayItem, log=print, stop=None, watcher_wait: float = 0.25) -> None:
     """The D-Bus loop on an open session-bus connection: owns the item's names, registers with the watcher (again
     whenever one appears), answers calls, and sends the signals TrayItem.tick asks for. All sending is on this
@@ -531,6 +558,11 @@ def run(proxy_url: str, ui_url: str, bus: str = "SESSION", log_dir: str | None =
         if for_system_service(log_dir or data_dir()):
             programs = ProgramsSender(state, ui_url, tlog,      # the dashboard's Programs page (gw/ui.py)
                                       on_update=lambda v: start_update_now(v, tell, tlog))      # and Update now
+            ask_delete = ask_delete_dialog()
+            if ask_delete is not None:      # 1.1 item #1 (initech, Nov 29)
+                from .tray import start_uninstall, uninstall_command_linux
+                state.uninstall = lambda: start_uninstall(ask_delete, tell, tlog, command=uninstall_command_linux,
+                                                          where="in a terminal")
             from .alerts import desktop_sender
             send = desktop_sender(ui_url)
             if send:

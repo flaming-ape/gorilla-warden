@@ -81,7 +81,7 @@ class LoosenServerTest(unittest.IsolatedAsyncioTestCase):
         if says is not None:
             self.assertEqual(change, says)
         self.assertEqual(r["error"], loosen.ask(change))
-        self.assertTrue(r["error"].startswith(change[0]) and "loosen" in r["error"], r["error"])
+        self.assertTrue(r["error"].startswith(change[0]) and r["error"].endswith("type your dashboard password."), r["error"])
         self.assertFalse(saved(), "saved without the password")
         st, r = await self.j(method, path, {**body, "confirm_password": "not-the-password"})
         self.assertEqual(st, 403, r)
@@ -323,12 +323,12 @@ class NamesTheChangeTest(unittest.TestCase):
 
     def test_two_changes_are_plural(self):
         self.assertEqual(loosen.ask(["A.", "B."]),
-                         "A. B. These changes loosen protection. Type your dashboard password to confirm.")
+                         "A. B. To make these changes, type your dashboard password.")
         self.assertEqual(loosen.ask([]), loosen.ASK)
 
     def test_a_long_list_is_cut_short(self):
         t = loosen.ask([f"C{i}." for i in range(7)])
-        self.assertTrue(t.startswith("C0. C1. C2. C3. And 3 more changes. These changes loosen"), t)
+        self.assertTrue(t.startswith("C0. C1. C2. C3. And 3 more changes. To make these changes"), t)
 
     def test_amounts(self):
         self.assertEqual(loosen.amount("max_usd_per_day", 2.5), "$2.50")

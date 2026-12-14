@@ -23,6 +23,9 @@ Example:
     #                            # Its old name, debug_dump_dir, is still accepted (not both).
     # content_log_days = 30      # content log files older than this are deleted hourly (0 = keep them)
     hang_restart_s = 30          # a part that stops responding this long (seconds) is restarted (0 = never)
+    # provider_wait_s = 600      # a provider that sends nothing for this long (seconds) is given up on, and the
+    #                            # agent gets an error. 600 = the OpenAI and Anthropic SDKs' own 10 minutes; raise
+    #                            # it for a slow local model whose agent waits longer itself (Hermes: 30 minutes)
     # outbound_proxy = "http://<proxy name>:3128"  # a company's web proxy for Warden's own outgoing https
     #                            # (providers, Test connection, the daily check); off by default. Addresses on this
     #                            # computer don't use it; alert email doesn't either. No proxy sign-in (user/password)
@@ -52,6 +55,8 @@ Example:
     [upstreams]                  # where agents without a connection are sent (default: http://127.0.0.1:8791,
     openai = "http://127.0.0.1:8791"   # the test stand-in, for each format)
     anthropic = "http://127.0.0.1:8791"   # no user name or password in the URL (keys go in headers)
+    google = "http://127.0.0.1:8791"   # (a file with allow_nonlocal = true, a real anthropic or openai address
+                                       # and no google line gets https://generativelanguage.googleapis.com)
     allow_nonlocal = false       # must be true to reach a real provider
 
     [subscriptions]
@@ -274,7 +279,8 @@ def _build(cls, raw: dict, where: str):
 # what each section accepts: a misspelt key is an error, never silently ignored
 SECTION_KEYS = {
     "server": {"host", "port", "db", "test_mode", "debug_dump_dir", "key_path", "key_store", "public_url",
-               "keep_days", "content_log_dir", "content_log_days", "hang_restart_s", "outbound_proxy"},
+               "keep_days", "content_log_dir", "content_log_days", "hang_restart_s", "outbound_proxy",
+               "provider_wait_s"},
     "ui": {"host", "port", "allowed_hosts", "tls_handled"},
     "upstreams": {"allow_nonlocal"},   # plus one address per adapter format
     "subscriptions": {"enabled"},
@@ -318,6 +324,7 @@ class Config:
     keep_days: float = 90.0             # request log history kept (0 = forever); see Store.prune
     hang_restart_s: float = 30.0        # supervisor restarts a part silent this long (0 = off); gw/app.py Watchdog
     outbound_proxy: str | None = None   # web proxy for outgoing https to non-local addresses (gw/tls.py proxy_for)
+    provider_wait_s: float | None = None   # provider silent this long = given up on (None: gw/proxy.py's 600 s)
     # where agents without a connection are sent, per adapter format family (gw/providers)
     upstreams: dict = field(default_factory=lambda: {fmt: "http://127.0.0.1:8791" for fmt in _formats()})
     allow_nonlocal: bool = False
@@ -416,7 +423,7 @@ SECTION_TYPES = {
     "server": {"host": _STR, "port": _INT, "db": _STR, "test_mode": _BOOL, "debug_dump_dir": _STR,
                "key_path": _STR, "key_store": _STR, "public_url": _STR, "keep_days": _NUM,
                "content_log_dir": _STR, "content_log_days": _NUM, "hang_restart_s": _NUM,
-               "outbound_proxy": _STR},
+               "outbound_proxy": _STR, "provider_wait_s": _NUM},
     "ui": {"host": _STR, "port": _INT, "allowed_hosts": (list,), "tls_handled": _BOOL},
     "upstreams": {"allow_nonlocal": _BOOL},
     "subscriptions": {"enabled": _BOOL},
@@ -456,6 +463,9 @@ def _check_types(raw: dict) -> None:
         v = raw.get(sec, {}).get(k)
         if v is not None and not (math.isfinite(v) and v >= 0):
             raise ValueError(f"[{sec}] {k} must be a number, 0 or more (got {v!r})")
+    pw = raw.get("server", {}).get("provider_wait_s")
+    if pw is not None and not (math.isfinite(pw) and pw >= 1):
+        raise ValueError(f"[server] provider_wait_s must be a number of seconds, 1 or more (got {pw!r})")
     px = raw.get("server", {}).get("outbound_proxy")
     if px is not None:
         p = urlparse(px)
@@ -546,6 +556,7 @@ def _load(path: str | None, data: bytes | None = None, **overrides) -> Config:
     c.keep_days = float(s.get("keep_days", c.keep_days))
     c.hang_restart_s = float(s.get("hang_restart_s", c.hang_restart_s))
     c.outbound_proxy = s.get("outbound_proxy") or None
+    c.provider_wait_s = float(s["provider_wait_s"]) if "provider_wait_s" in s else None
     ui = raw.get("ui", {})
     c.ui_host, c.ui_port = ui.get("host", c.ui_host), ui.get("port", c.ui_port)
     c.ui_allowed_hosts = [str(h).lower() for h in ui.get("allowed_hosts", [])]
@@ -554,6 +565,15 @@ def _load(path: str | None, data: bytes | None = None, **overrides) -> Config:
     # the request's path (/v1/...) is appended: an address ending in "/" sent every request to //v1/... (a 404)
     c.upstreams = {fmt: u.get(fmt, c.upstreams[fmt]).rstrip("/") for fmt in _formats()}
     c.allow_nonlocal = u.get("allow_nonlocal", False)
+    # settings files written before 1.1 have real anthropic/openai addresses and no google line, so Google-format
+    # requests without a connection went to the test stand-in's 127.0.0.1:8791 (1.1 #22). A file naming a real
+    # provider's own address gets the real address for each such later format it leaves out; a test file whose formats point
+    # at a local stand-in keeps the local default, so no test traffic goes to a real provider
+    from .providers import LATE_UPSTREAMS, SHIPPED_UPSTREAMS as real
+    if c.allow_nonlocal and any(k in u and c.upstreams[k] == real[k] for k in real.keys() - set(LATE_UPSTREAMS)):
+        for k in LATE_UPSTREAMS:
+            if k not in u:
+                c.upstreams[k] = real[k]
     c.allow_subscriptions = bool(raw.get("subscriptions", {}).get("enabled", False))
     r = raw.get("rules", {})
     for k in ("exact_cache", "exact_cache_ttl_s", "cache_markers", "trim", "loop_detect",

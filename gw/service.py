@@ -33,6 +33,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 NAME = "gorilla-warden"
@@ -474,7 +475,8 @@ def system_command(cmd: list[str], cwd: str | None, root: str = "") -> str:
     return f" Command: {SYS_COMMAND}."
 
 
-def system_disconnect_all(cmd: list[str], cwd: str | None, runner: "Runner", users=None) -> list[str]:
+def system_disconnect_all(cmd: list[str], cwd: str | None, runner: "Runner", users=None,
+                          failed: set | None = None) -> list[str]:
     """Every user whose tray connected programs through the system service (their list in their own folder): those
     programs go straight to their providers again (plan section 4: "uninstall always restores"). Run as that user,
     with only their HOME, so the files keep their owner (as the .deb's removal does). users: [(name, home)]."""
@@ -491,16 +493,123 @@ def system_disconnect_all(cmd: list[str], cwd: str | None, runner: "Runner", use
                        ["connect", "disconnect", "--all"], check=False)
         out.append(f"{name}: programs sent straight to their providers again." if r.returncode == 0 else
                    f"{name}: couldn't undo every connection; as {name}, run: gorilla-warden connect disconnect --all")
+        if r.returncode and failed is not None:
+            failed.add(name)
     return out
 
 
+LINUX_USER_FOLDER = (".local", "share", NAME)
+
+
+def linux_stop_trays(lib: str = SYS_LIB, proc: str = "/proc", kill=os.kill) -> int:
+    """Uninstall --purge (1.1, initech, Nov 29): every user's tray icon of this install stopped first, so none writes its
+    log or list of connections into a folder that is about to be deleted. A tray: a process whose program is in the
+    system install's folder, started as `<program> tray`. Returns how many were stopped."""
+    import signal
+    lib = os.path.realpath(lib) + os.sep
+    n = 0
+    try:
+        pids = [p for p in os.listdir(proc) if p.isdigit()]
+    except OSError:
+        return 0
+    for pid in pids:
+        try:
+            exe = os.path.realpath(os.readlink(os.path.join(proc, pid, "exe")))
+            with open(os.path.join(proc, pid, "cmdline"), "rb") as f:
+                args = f.read().split(b"\0")
+        except OSError:     # gone, or not ours to read
+            continue
+        if exe.startswith(lib) and len(args) > 1 and args[1] == b"tray":
+            try:
+                kill(int(pid), signal.SIGTERM)
+                n += 1
+            except OSError:
+                pass
+    return n
+
+
+def linux_remove_user_folders(runner: "Runner", users, kept=frozenset()) -> list[str]:
+    """Uninstall --purge from "Uninstall Gorilla Warden..." (1.1, initech, Nov 29: nothing left behind): each user's own
+    small folder (the tray's log, list of connected programs, backups of their programs' settings files) deleted as
+    that user, so a link put in its path only ever reaches what that user could delete anyway. Kept: users in kept
+    (a connection couldn't be undone: the backups are the way back), and a folder with its own settings file (that
+    user's own install of Gorilla Warden, not the system one's)."""
+    out = []
+    for name, home in users:
+        if name == SYS_USER or not home:
+            continue
+        folder = os.path.join(home, *LINUX_USER_FOLDER)
+        if not os.path.lexists(folder):
+            continue
+        if os.path.lexists(os.path.join(folder, "gorilla-warden.toml")):
+            out.append(f"{name}: kept {folder} (it holds {name}'s own install of Gorilla Warden).")
+            continue
+        if name in kept:
+            out.append(f"{name}: kept {folder} (the backups of the connections that couldn't be undone).")
+            continue
+        r = runner.run(["runuser", "-u", name, "--", "/bin/rm", "-rf", "--", folder], check=False)
+        out.append(f"{name}: deleted {folder}." if r.returncode == 0 else
+                   f"{name}: couldn't delete {folder}; delete it yourself.")
+    return out
+
+
+DEB_APP = f"{SYS_LIB}/{NAME}"       # the .deb's program (packaging/make_deb.py APP)
+
+
+def _deb_installed(runner: "Runner") -> bool:
+    """dpkg knows the package and its files are there: installed, or unpacked but not configured (a dependency
+    problem leaves it so; dpkg --purge still removes it)."""
+    r = runner.run(["dpkg-query", "-W", "-f=${Status}", NAME], check=False)
+    status = (r.stdout or "").split()
+    return r.returncode == 0 and bool(status) and status[-1] not in ("not-installed", "config-files")
+
+
+def remove_system_app_linux(runner: "Runner", root: str = "", which=shutil.which) -> str:
+    """The program itself, last (1.1 item #1, initech, Nov 29: "removes every bit"): the .deb through dpkg (so it leaves
+    the package list too), or the one-line install's folders in /opt/gorilla-warden (only what it made, as
+    install-linux.sh --uninstall), and Update now's folder. Nothing is imported after this: the running program's
+    own files may be gone."""
+    lib = root + SYS_LIB
+    if os.path.isfile(root + DEB_APP) and which("dpkg-query") and _deb_installed(runner):
+        r = runner.run(["dpkg", "--purge", NAME], check=False)
+        said = ("The Gorilla Warden package is removed." if r.returncode == 0 else
+                f"The Gorilla Warden package couldn't be removed; run: sudo apt remove {NAME}")
+    elif os.path.isdir(os.path.join(lib, "versions")) and not os.path.islink(lib):
+        for sub in ("versions", "current", "previous", ".lock"):
+            p = os.path.join(lib, sub)
+            if os.path.islink(p) or os.path.isfile(p):
+                os.unlink(p)
+            elif os.path.isdir(p):
+                shutil.rmtree(p)
+        for f in os.listdir(lib):
+            if f.startswith(".current."):
+                os.unlink(os.path.join(lib, f))
+        try:
+            os.rmdir(lib)
+            said = f"Deleted the program ({SYS_LIB})."
+        except OSError:
+            said = f"Deleted the program. {SYS_LIB} is kept: it holds files that aren't Gorilla Warden's."
+    else:
+        said = f"The program isn't in {SYS_LIB}, so it was left where it is."
+    upd = root + SYS_UPDATE_STATE
+    if os.path.isdir(upd) and not os.path.islink(upd):
+        shutil.rmtree(upd)
+    return said
+
+
 def uninstall_system_linux(runner: "Runner | None" = None, root: str = "", euid=None, cmd=None, cwd=None,
-                           users=None, purge: bool = False) -> str:
+                           users=None, purge: bool = False, remove_app: bool = False, stop_trays=None) -> str:
     """`sudo gorilla-warden service uninstall --system`: stopped, disabled, unit removed. The data and the account
     stay (keys, limits, history) unless purge (`--purge`, after the typed confirmation): then the account's whole
-    folder (/var/lib/gorilla-warden: settings, history, master key) and the account go too. cmd: this program, to
-    disconnect each user's tray-connected programs once the service is stopped (None: skipped)."""
+    folder (/var/lib/gorilla-warden: settings, history, master key) and the account go too, each user's tray icon
+    is stopped and their own small folder deleted. cmd: this program, to disconnect each user's tray-connected
+    programs once the service is stopped (None: skipped). remove_app (with purge; the tray's "Uninstall Gorilla
+    Warden...", 1.1): the program too, last."""
     runner = runner or Runner()
+    stop_trays = stop_trays or (lambda: linux_stop_trays(root + SYS_LIB))
+    if users is None:
+        import pwd
+        users = [(p.pw_name, p.pw_dir) for p in pwd.getpwall()]
     if (euid or os.geteuid)() != 0:
         raise ServiceError("Removing the system service needs this computer's administrator approval. Run it with "
                            "sudo: sudo gorilla-warden service uninstall --system")
@@ -509,6 +618,11 @@ def uninstall_system_linux(runner: "Runner | None" = None, root: str = "", euid=
     if os.path.islink(state):
         raise ServiceError(f"{SYS_STATE} is a link, not the service's own folder: nothing was removed.")
     if not os.path.exists(unit):
+        if purge and remove_app:        # what's left of an earlier uninstall
+            stop_trays()
+            return "\n".join(linux_remove_user_folders(runner, users) +
+                             ([_purge_system(runner, state)] if os.path.isdir(state) else []) +
+                             [remove_system_app_linux(runner, root)])
         if purge and os.path.isdir(state):
             return _purge_system(runner, state)
         return "There was no Gorilla Warden system service to remove."
@@ -517,7 +631,10 @@ def uninstall_system_linux(runner: "Runner | None" = None, root: str = "", euid=
         said = ((r.stderr or "") + (r.stdout or "")).strip()
         raise ServiceError("Couldn't stop the service, so nothing was removed: " + (said[:300] or "systemctl failed"))
     _forget_system_update_switch(root)
-    undone = system_disconnect_all(cmd, cwd, runner, users) if cmd else []
+    if purge:   # first, so no tray writes its list of connections while they are undone, or into a deleted folder
+        stop_trays()
+    kept: set = set()
+    undone = system_disconnect_all(cmd, cwd, runner, users, failed=kept) if cmd else []
     _remove(unit)
     if os.path.exists(root + SYS_TRAY):
         _remove(root + SYS_TRAY)
@@ -526,7 +643,11 @@ def uninstall_system_linux(runner: "Runner | None" = None, root: str = "", euid=
     runner.run(["systemctl", "daemon-reload"], check=False)
     said = "".join(line + "\n" for line in undone)
     if purge:
-        return said + "The Gorilla Warden system service is stopped and removed.\n" + _purge_system(runner, state)
+        said += "The Gorilla Warden system service is stopped and removed.\n"
+        if cmd:
+            said += "".join(line + "\n" for line in linux_remove_user_folders(runner, users, kept))
+        said += _purge_system(runner, state)
+        return said + ("\n" + remove_system_app_linux(runner, root) if remove_app else "")
     return said + (
             f"The Gorilla Warden system service is stopped and removed. Its data stays in {SYS_STATE} (only "
             f"administrators and the {SYS_USER} account can open it).")
@@ -717,11 +838,40 @@ def _mac_users() -> list[tuple[str, str, int]]:
 
 
 def mac_disconnect_all(cmd: list[str], cwd: str | None, runner: "Runner", users) -> list[str]:
+    return _mac_disconnect(cmd, cwd, runner, users)[0]
+
+
+MAC_USER_FOLDER = ("Library", "Application Support", "GorillaWarden")
+
+
+def mac_remove_user_folders(runner: "Runner", users, kept=frozenset()) -> list[str]:
+    """Uninstall --purge (1.1, initech, Nov 29: nothing left behind): each user's own small folder (the menu-bar item's
+    log, list of connected programs, backups of their programs' settings files) deleted as that user, so a link put
+    in its path only ever reaches what that user could delete anyway. Users in kept: a connection couldn't be
+    undone, so their backups stay (they are the way back)."""
+    out = []
+    for name, home, _uid in users:
+        if name == MAC_SYS_USER or not home:
+            continue
+        folder = os.path.join(home, *MAC_USER_FOLDER)
+        if not os.path.lexists(folder):
+            continue
+        if name in kept:
+            out.append(f"{name}: kept {folder} (the backups of the connections that couldn't be undone).")
+            continue
+        r = runner.run(["/usr/bin/sudo", "-u", name, "/bin/rm", "-rf", "--", folder], check=False)
+        out.append(f"{name}: deleted {folder}." if r.returncode == 0 else
+                   f"{name}: couldn't delete {folder}; delete it yourself.")
+    return out
+
+
+def _mac_disconnect(cmd: list[str], cwd: str | None, runner: "Runner", users) -> tuple[list[str], set]:
     """macOS's system_disconnect_all: every user whose menu-bar item connected programs (their list in
     ~/Library/Application Support/GorillaWarden) gets them sent straight to their providers again, run as that user
     with only their HOME so the files keep their owner. Only files change on a Mac (~/.zshenv, bash's login file,
-    program settings), so no login session is needed. users: [(name, home, uid)]."""
-    out = []
+    program settings), so no login session is needed. users: [(name, home, uid)]. Returns the lines to say and the
+    users whose connections couldn't all be undone."""
+    out, failed = [], set()
     for name, home, _uid in users:
         if name == MAC_SYS_USER or not home or not os.path.isfile(
                 os.path.join(home, "Library", "Application Support", "GorillaWarden", "connected.json")):
@@ -733,7 +883,9 @@ def mac_disconnect_all(cmd: list[str], cwd: str | None, runner: "Runner", users)
                        ["connect", "disconnect", "--all"], check=False)
         out.append(f"{name}: programs sent straight to their providers again." if r.returncode == 0 else
                    f"{name}: couldn't undo every connection; as {name}, run: gorilla-warden connect disconnect --all")
-    return out
+        if r.returncode:
+            failed.add(name)
+    return out, failed
 
 
 def uninstall_system_mac(runner: "Runner | None" = None, root: str = "", euid=None, purge: bool = False,
@@ -749,7 +901,7 @@ def uninstall_system_mac(runner: "Runner | None" = None, root: str = "", euid=No
     state = root + MAC_SYS_STATE
     if os.path.islink(state):
         raise ServiceError(f"{MAC_SYS_STATE} is a link, not the service's own folder: nothing was removed.")
-    said, undone = "", []
+    said, undone, kept = "", [], set()
     if os.path.exists(root + MAC_SYS_PLIST):
         r = runner.run(["launchctl", "bootout", f"system/{MAC_LABEL}"], check=False)
         # 3 / 113: not loaded, already stopped
@@ -762,7 +914,7 @@ def uninstall_system_mac(runner: "Runner | None" = None, root: str = "", euid=No
         # first, so it can't write its list of connections while they are undone
         for _name, _home, uid in users:
             runner.run(["launchctl", "bootout", f"gui/{uid}/{MAC_TRAY_LABEL}"], check=False)
-        undone = mac_disconnect_all(cmd, cwd, runner, users) if cmd else []
+        undone, kept = _mac_disconnect(cmd, cwd, runner, users) if cmd else ([], set())
         _remove(root + MAC_SYS_PLIST)
         _remove(root + MAC_SYS_TRAY)
         said = "The Gorilla Warden system service is stopped and removed."
@@ -771,7 +923,9 @@ def uninstall_system_mac(runner: "Runner | None" = None, root: str = "", euid=No
     if not purge:
         return "\n".join([said + f" Its data stays in {MAC_SYS_STATE} (only administrators and the {MAC_SYS_USER} "
                           "account can open it)."] + undone)
-    said = "\n".join(([said] if said else []) + undone)
+    said = "\n".join(([said] if said else []) + undone +
+                     (mac_remove_user_folders(runner, _mac_users() if users is None else users, kept)
+                      if cmd else []))
     for d in (state, root + MAC_SYS_PUBLIC):
         if os.path.isdir(d) and not os.path.islink(d):
             shutil.rmtree(d)
@@ -1899,6 +2053,8 @@ def check(ddir: str, wait: float = 30.0, fetch=_fetch, connectable=_connectable,
 
 
 PURGE_REQUEST = "purge-key.request"
+KEY_STAYS = ("The service didn't delete its master key as it stopped. It stays in the Windows Credential Manager "
+             "of the Local System account; it can't decrypt anything once the data folder is gone.")
 
 
 def purge_key_if_requested(ddir: str) -> str | None:
@@ -1916,8 +2072,94 @@ def purge_key_if_requested(ddir: str) -> str | None:
             "Gorilla Warden: the uninstaller asked to delete the master key, but none was found.")
 
 
+PURGE_RESULT = "purge-key.result"     # the one-time task's answer (purge_key_as_system)
+PURGE_TASK = "Gorilla Warden key removal"
+
+
+def purge_task_xml(cmd: list[str], ddir: str, cwd: str | None = None) -> str:
+    """A one-time task as SYSTEM (LocalSystem, the service's own account) that runs `service purge-key --as-system`.
+    The same form as the updater's (gw/updater_win.py task_xml): from XML, so no 261-character command limit and
+    no battery conditions; no trigger: it runs once, by /Run."""
+    from xml.sax.saxutils import escape
+    args = subprocess.list2cmdline(cmd[1:] + ["service", "purge-key", "--as-system", "--data-dir", ddir])
+    wd = f"<WorkingDirectory>{escape(cwd)}</WorkingDirectory>" if cwd else ""
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Gorilla Warden: delete the master key after an uninstall (runs once)</Description></RegistrationInfo>
+  <Principals><Principal id="System"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="System"><Exec><Command>{escape(cmd[0])}</Command><Arguments>{escape(args)}</Arguments>{wd}</Exec></Actions>
+</Task>
+"""
+
+
+def purge_key_as_system(ddir: str, runner: "Runner | None" = None, cmd: list[str] | None = None,
+                        cwd: str | None = None, wait: float = 60.0, sleep=time.sleep) -> str | None:
+    """Audit 2 F-004: the service deletes its own key as it stops (purge_key_if_requested), but one slow to stop,
+    or not running at all, left the key in LocalSystem's Credential Manager. Then the uninstaller (an
+    administrator, not SYSTEM) hands the request to a one-time task as SYSTEM and waits for its answer.
+    Returns the task's line, or None if it didn't answer (the key may stay). Nothing to do without a request."""
+    marker, result = os.path.join(ddir, PURGE_REQUEST), os.path.join(ddir, PURGE_RESULT)
+    if not os.path.exists(marker):
+        return "Gorilla Warden: the master key was already deleted."
+    runner, cmd = runner or Runner(), cmd or self_cmd()
+    try:
+        os.remove(result)
+    except OSError:
+        pass
+    try:
+        fd, xml_path = tempfile.mkstemp(prefix="gw-purge-", suffix=".xml", dir=ddir)
+        with os.fdopen(fd, "w", encoding="utf-16") as f:
+            f.write(purge_task_xml(cmd, ddir, cwd))
+    except OSError:
+        return None
+    try:
+        for c in (["schtasks.exe", "/Create", "/TN", PURGE_TASK, "/XML", xml_path, "/F"],
+                  ["schtasks.exe", "/Run", "/TN", PURGE_TASK]):
+            if runner.run(c, check=False).returncode != 0:
+                return None
+        for _ in range(max(1, int(wait / 0.5))):
+            if os.path.exists(result):     # written whole or not at all (_write)
+                try:
+                    with open(result, encoding="utf-8") as f:
+                        return f.read().strip() or None
+                except OSError:
+                    pass
+            sleep(0.5)
+        return None
+    finally:
+        runner.run(["schtasks.exe", "/Delete", "/TN", PURGE_TASK, "/F"], check=False)
+        for p in (xml_path, result):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+def purge_key_task_run(ddir: str) -> int:
+    """`service purge-key --as-system`: the one-time task's own work, as SYSTEM. Its answer goes to PURGE_RESULT
+    for the waiting uninstaller (a task's output goes nowhere). 0 = deleted or none found."""
+    try:
+        msg, code = purge_key_if_requested(ddir), 0
+        if msg is None:
+            msg = "Gorilla Warden: the master key was already deleted."
+    except Exception as e:      # the request stays, so the uninstaller says the key may stay
+        msg, code = None, 1
+        print(f"Couldn't delete the master key: {type(e).__name__}: {e}", file=sys.stderr)
+    if msg:
+        _write(os.path.join(ddir, PURGE_RESULT), msg)
+    return code
+
+
 OWN_FILES = ("gorilla-warden.toml", "gorilla-warden.toml.tmp", "gorilla-warden.log", "gorilla-warden.log.1",
-             PURGE_REQUEST, "open-setup.html", "open-setup.where",     # gw/setup.py's redirect page for the setup link
+             PURGE_REQUEST, PURGE_RESULT, "open-setup.html", "open-setup.where",     # gw/setup.py's redirect page
              "tray.lock",       # gw/tray_mac.py's one-per-user lock; without it a macOS purge kept the folder
              "tray.log", "tray.log.1")      # gw/tray.py's TrayLog, written by each tray as it starts
 DB_FILES = ("", "-wal", "-shm", "-journal")     # SQLite's companions of the database file
@@ -2035,11 +2277,17 @@ def _user() -> str:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="gorilla-warden service",
                                  description="Run Gorilla Warden as a background service (starts by itself).")
-    ap.add_argument("action", choices=["install", "uninstall", "status", "check", "check-folders"])
+    ap.add_argument("action", choices=["install", "uninstall", "status", "check", "check-folders", "purge-key"])
     ap.add_argument("--data-dir", help="data folder (default: the installed service's, else "
                                        f"{default_data_dir()})")
     ap.add_argument("--purge", action="store_true",
                     help="with uninstall: also delete settings, usage history and the master key")
+    ap.add_argument("--confirmed", action="store_true",
+                    help="with uninstall --system --purge: DELETE was already typed in the tray or menu-bar item's "
+                         "Uninstall window (its administrator dialog runs this)")
+    ap.add_argument("--remove-app", action="store_true",
+                    help="with uninstall --system --purge --confirmed, Linux: also remove the program itself (the "
+                         "tray's Uninstall Gorilla Warden...)")
     ap.add_argument("--wait", type=float, default=30.0,
                     help="with check or install: seconds to wait for it to answer (default: %(default)s)")
     ap.add_argument("--no-check", action="store_true", help="with install: don't wait for it to answer")
@@ -2047,6 +2295,7 @@ def main(argv: list[str]) -> int:
                     help="with install, Linux: run as its own system account (needs sudo; data in /var/lib)")
     ap.add_argument("--from-user", metavar="NAME",
                     help="with install --system: move this user's own install (default: the user who ran sudo)")
+    ap.add_argument("--as-system", action="store_true", help=argparse.SUPPRESS)     # purge-key's own task
     ap.add_argument("--program-dir", help="with check-folders: the folder the program will be installed in")
     ap.add_argument("--data-dir-out", help="with check-folders: if the folders can be used and the data folder "
                                            "isn't the default one, write its path to this file (UTF-16LE)")
@@ -2086,15 +2335,19 @@ def main(argv: list[str]) -> int:
                         (uninstall_system_mac if mac else uninstall_system_linux)(euid=os.geteuid)
                     print(f"This deletes all Gorilla Warden settings, usage history and stored API keys in "
                           f"{state}, and the {sys_user} account.")
-                    try:
-                        answer = input("Type DELETE to confirm: ")
-                    except EOFError:    # no one to ask (stdin closed): same as declining
-                        answer = ""
+                    if a.confirmed:     # typed in "Uninstall Gorilla Warden..." (1.1, initech, Nov 29)
+                        answer = "DELETE"
+                    else:
+                        try:
+                            answer = input("Type DELETE to confirm: ")
+                        except EOFError:    # no one to ask (stdin closed): same as declining
+                            answer = ""
                     if answer.strip() != "DELETE":
                         print("Nothing deleted; the service is still installed.")
                         return 2
                 print(uninstall_system_mac(purge=a.purge, cmd=self_cmd(), cwd=app_root()) if mac else
-                      uninstall_system_linux(cmd=self_cmd(), cwd=app_root(), purge=a.purge))
+                      uninstall_system_linux(cmd=self_cmd(), cwd=app_root(), purge=a.purge,
+                                             remove_app=a.purge and a.confirmed and a.remove_app))
                 return 0
             from .admin import sudo_home
             from . import sysmove
@@ -2145,6 +2398,13 @@ def main(argv: list[str]) -> int:
                     print("Open this one-time link in your browser to choose the dashboard password:\n" + url)
             return 0
         a.data_dir = a.data_dir or installed_data_dir() or default_data_dir()
+        if a.action == "purge-key":     # Windows uninstaller, after the service stopped without deleting its key
+            a.data_dir = os.path.abspath(a.data_dir)
+            if a.as_system:
+                return purge_key_task_run(a.data_dir)
+            msg = purge_key_as_system(a.data_dir, cwd=app_root())
+            print(msg or KEY_STAYS)
+            return 0 if msg else 1
         if a.action == "install":
             if platform() != "windows":     # Windows: in install(), once it isn't refused
                 _forget_update_switch(a.data_dir)
@@ -2197,9 +2457,7 @@ def main(argv: list[str]) -> int:
                             break
                         time.sleep(0.5)
                     else:
-                        print("The service didn't delete its master key as it stopped. It stays in the Windows "
-                              "Credential Manager of the Local System account; it can't decrypt anything once "
-                              "the data folder is gone.")
+                        print(purge_key_as_system(a.data_dir, cwd=app_root()) or KEY_STAYS)
                 for g in purge(a.data_dir, None if shared else key_path, None if db in kept else db):
                     print("Deleted", g)
                 for p in kept:

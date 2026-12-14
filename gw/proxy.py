@@ -39,7 +39,7 @@ from .store import Store
 from .providers import paths
 from .vault import TOKEN_PREFIX, Vault, open_vault
 
-# like the Anthropic and OpenAI SDKs' default 10-minute timeout
+# like the Anthropic and OpenAI SDKs' default 10-minute timeout; [server] provider_wait_s overrides it
 UPSTREAM_READ_TIMEOUT = 600
 UPSTREAM_CONNECT_TIMEOUT = 10
 DOC_SEEN_KEPT = 256   # per agent: documents by reference whose billed size it has seen (audit F-015)
@@ -465,7 +465,7 @@ class Engine:
     async def start(self, _app=None):
         self.session = aiohttp.ClientSession(
             connector=aiohttp.TCPConnector(limit=0, ttl_dns_cache=300, ssl=tls.client_context()),
-            timeout=aiohttp.ClientTimeout(total=None, sock_connect=UPSTREAM_CONNECT_TIMEOUT, sock_read=UPSTREAM_READ_TIMEOUT),
+            timeout=aiohttp.ClientTimeout(total=None, sock_connect=UPSTREAM_CONNECT_TIMEOUT, sock_read=self._provider_wait()),
             auto_decompress=True)
         self.relay_task = None
         # budget holds of finished requests whose rows the database couldn't take yet: rid -> (scopes, usd, tokens),
@@ -543,6 +543,10 @@ class Engine:
             resp.headers["x-should-retry"] = "false"
         return resp
 
+    def _provider_wait(self) -> float:
+        """Seconds a provider may send nothing before Warden gives up on the request."""
+        return self.cfg.provider_wait_s or UPSTREAM_READ_TIMEOUT
+
     def _unreachable(self, ctx: Ctx, e: Exception) -> str:
         """What went wrong with the upstream connection, in plain English, and where."""
         where = urlparse(self._base(ctx)).netloc.rpartition("@")[2] or "the provider"
@@ -552,7 +556,9 @@ class Engine:
                    f"{UPSTREAM_CONNECT_TIMEOUT:g} seconds. Check that the provider is running and that its server "
                    "address is right (dashboard, Add/Remove Provider). A firewall can also cause this.")
         elif isinstance(e, asyncio.TimeoutError):
-            msg = (f"The provider at {where} sent nothing for {UPSTREAM_READ_TIMEOUT // 60} minutes, "
+            wait = self._provider_wait()
+            took = f"{wait / 60:g} minutes" if wait >= 120 and wait % 60 == 0 else f"{wait:g} seconds"
+            msg = (f"The provider at {where} sent nothing for {took}, "
                    "so Gorilla Warden stopped waiting. "
                    "Try again; if it keeps happening, the provider may be overloaded.")
         elif isinstance(e, aiohttp.ClientProxyConnectionError):   # before ClientConnectorError: it's a subclass

@@ -41,6 +41,7 @@ DAEMON = f"/Library/LaunchDaemons/{LABEL}.plist"                         # gw/se
 TRAY = f"/Library/LaunchAgents/{LABEL}.tray.plist"                        # gw/service.py MAC_SYS_TRAY
 UPDATING = "/Library/Application Support/GorillaWarden Update/updating"  # gw/sysupdate.py MAC_STATE/MAC_UPDATING
 BUDGET = 540   # seconds: the postinstall's windows are all gone by then (the Installer stops it at about 600)
+FILES = ".payload-files"   # in APP: every path under _internal this package brings (the postinstall removes the rest)
 AFTER = 120    # seconds the alert after the password windows may stay
 
 POSTINSTALL = f"""#!/bin/sh
@@ -67,6 +68,36 @@ tell() {{
 if [ ! -e "{BIN}" ] && [ ! -L "{BIN}" ] || {{ [ -L "{BIN}" ] && case "$(readlink "{BIN}")" in
     "{APP}/gorilla-warden"|"{OLD_APP}/gorilla-warden") true ;; *) false ;; esac; }}; then
   mkdir -p "$(dirname "{BIN}")" && ln -sfn "{APP}/gorilla-warden" "{BIN}"
+fi
+# what an earlier version left in the program's folder: the Installer copies the new files over the old ones and
+# removes nothing (Mac mini, Dec 1: 0.6.4's _internal/libpython3.14.dylib stayed after 0.7.0, which ships
+# Python.framework instead). Everything in _internal this package didn't bring goes, before the service restarts on
+# it; no list (a package older than this step) = nothing removed. The list is made before the release is signed, and
+# signing a bundle adds its _CodeSignature folder (Python.framework/Versions/<v>/_CodeSignature/CodeResources, Mac mini
+# Dec 2): one is kept when the bundle folder it belongs to is listed
+gw_listed() {{
+  case "$1" in */_CodeSignature|*/_CodeSignature/*) set -- "${{1%%/_CodeSignature*}}" ;; esac
+  grep -qxF -- "$1" "{APP}/{FILES}"
+}}
+# the list is used only whole: its last line "#end <N>" with N paths above it. Empty, cut short or otherwise damaged =
+# the same as no list (the fixer's audit F-003, Dec 8: an empty list removed every file of the new version in _internal)
+gw_list_ok() {{
+  [ -f "{APP}/{FILES}" ] && [ ! -L "{APP}/{FILES}" ] || return 1
+  N=$(tail -n 1 "{APP}/{FILES}")
+  case "$N" in "#end "*[!0-9]*|"#end ") return 1 ;; "#end "*) N=${{N#"#end "}} ;; *) return 1 ;; esac
+  [ "$N" -gt 0 ] && [ "$(grep -c -v '^#end ' "{APP}/{FILES}")" -eq "$N" ]
+}}
+if [ -d "{APP}/_internal" ] && [ ! -L "{APP}/_internal" ]; then
+  if gw_list_ok; then
+    (cd "{APP}" && find _internal -depth ! -type d -print) | while IFS= read -r F; do
+      gw_listed "$F" || {{ rm -f "{APP}/$F" && echo "Gorilla Warden: removed $F (left by an earlier version)"; }}
+    done
+    (cd "{APP}" && find _internal -depth -type d -print) | while IFS= read -r F; do
+      gw_listed "$F" || rmdir "{APP}/$F" 2>/dev/null
+    done
+  else
+    echo "Gorilla Warden: files an earlier version may have left were kept (this version's list of its own files is missing or damaged)"
+  fi
 fi
 RC=0
 if [ -n "$U" ]; then
@@ -141,13 +172,16 @@ UNINSTALL = f"""#!/bin/sh
 # Removes Gorilla Warden installed from the .pkg: the system service (and every user's menu-bar item entry), the app
 # and the command. Settings and usage history ({SYS_DATA}) are kept, unless --purge is given: then they and the
 # service's hidden account are deleted too (after you type DELETE).
-#   sudo {APP}/uninstall.sh [--purge]
+#   sudo {APP}/uninstall.sh [--purge [--confirmed]]
+# --confirmed: DELETE was already typed in the menu-bar item's "Uninstall Gorilla Warden..." window (its administrator
+# dialog runs this; 1.1, initech, Nov 29)
 [ "$(id -u)" = 0 ] || {{ echo "Removing Gorilla Warden needs your Mac's administrator password. Type this line and press Enter, then enter your password: sudo {APP}/uninstall.sh"; exit 1; }}
 PURGE=
-[ "$1" = --purge ] && PURGE=--purge
+CONFIRMED=
+[ "$1" = --purge ] && PURGE=--purge && [ "$2" = --confirmed ] && CONFIRMED=--confirmed
 if [ -x "{APP}/gorilla-warden" ]; then
   RC=0
-  "{APP}/gorilla-warden" service uninstall --system $PURGE || RC=$?
+  "{APP}/gorilla-warden" service uninstall --system $PURGE $CONFIRMED || RC=$?
   # 2: the --purge confirmation was declined; the service still runs from {APP}, so leave everything in place
   [ "$RC" = 2 ] && {{ echo "Nothing was removed."; exit 1; }}
   [ "$RC" = 0 ] || {{ echo "Removing the background service didn't finish (see above); nothing else was removed."; exit 1; }}
@@ -177,6 +211,25 @@ def _script(path: str, text: str):
     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+def write_payload_files(app: str):
+    """APP/FILES: every file, link and folder under app/_internal, relative to app, one per line (what the postinstall
+    keeps)."""
+    rows = []
+    for d, dirs, files in os.walk(os.path.join(app, "_internal")):
+        for n in dirs + files:
+            rows.append(os.path.relpath(os.path.join(d, n), app).replace(os.sep, "/"))
+    rows.append("_internal")
+    if any("\n" in r for r in rows):
+        sys.exit("a file name under _internal holds a line break: the postinstall's list can't name it")
+    with open(os.path.join(app, FILES), "w", newline="\n") as f:
+        f.write(payload_list_text(rows))
+
+
+def payload_list_text(rows) -> str:
+    """The list as the postinstall reads it: one path a line, then "#end <N>" (it's used only whole)."""
+    return "".join(r + "\n" for r in sorted(rows)) + f"#end {len(rows)}\n"
+
+
 def main():
     if sys.platform != "darwin":
         sys.exit("the .pkg is built on macOS (pkgbuild); CI does it on its macOS runner")
@@ -189,6 +242,7 @@ def main():
         stage, scripts = os.path.join(d, "root"), os.path.join(d, "scripts")
         shutil.copytree(bundle, stage + APP, symlinks=True)
         _script(stage + APP + "/uninstall.sh", UNINSTALL)
+        write_payload_files(stage + APP)
         os.makedirs(scripts)
         _script(os.path.join(scripts, "postinstall"), POSTINSTALL)
         # pkgbuild treats the bundled Python.framework as a relocatable component: Installer would then put it

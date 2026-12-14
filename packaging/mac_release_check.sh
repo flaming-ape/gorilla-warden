@@ -50,13 +50,16 @@ grep -q "Signed with a trusted timestamp" "$WORK/sig.txt" || fail "no trusted ti
 grep -q "Notarization: trusted by the Apple notary service" "$WORK/sig.txt" || fail "pkgutil doesn't see it as notarized"
 xcrun stapler validate "$S" > "$WORK/staple.txt" 2>&1 || { cat "$WORK/staple.txt" >&2; fail "no valid notary ticket stapled"; }
 ok "2 signed by $PKG_ID, trusted time stamp, notarized, ticket stapled"
-if spctl --status 2>/dev/null | grep -q "assessments enabled"; then
+# never pipe into grep -q or head under pipefail: the reader stops early, the writer can die of SIGPIPE (exit 141)
+# and the whole test reads as false (gw-mac-sign.sh, the initech's MacBook, Dec 1); read the output in full first
+spctl --status > "$WORK/spctl-status.txt" 2>&1 || true
+if grep -q "assessments enabled" "$WORK/spctl-status.txt"; then
   spctl --assess --type install -vv "$S" > "$WORK/spctl.txt" 2>&1 || { cat "$WORK/spctl.txt" >&2; fail "macOS would refuse to open it (spctl)"; }
   grep -q "source=Notarized Developer ID" "$WORK/spctl.txt" || { cat "$WORK/spctl.txt" >&2; fail "spctl doesn't see Notarized Developer ID"; }
   ok "2 macOS would open it: $(grep -E '^source=' "$WORK/spctl.txt")"
 else
   printf 'NOTE  spctl skipped: Gatekeeper checks are switched off on this machine (%s); notarization checked above\n' \
-    "$(spctl --status 2>&1 | head -1)"
+    "$(sed -n 1p "$WORK/spctl-status.txt")"
 fi
 
 pkgutil --expand-full "$U" "$WORK/u" >/dev/null
@@ -73,7 +76,8 @@ listing() { ( cd "$1" && find . -print0 | xargs -0 stat -f '%N %Sp %Y' | LC_ALL=
 FW="Library/GorillaWarden/app/_internal/Python.framework"
 FWV=""
 if [ -d "$WORK/u/Payload/$FW/Versions" ]; then
-  FWV="$FW/Versions/$(cd "$WORK/u/Payload/$FW/Versions" && find . -mindepth 1 -maxdepth 1 -type d | sed 's|^\./||' | head -1)"
+  ( cd "$WORK/u/Payload/$FW/Versions" && find . -mindepth 1 -maxdepth 1 -type d ) > "$WORK/fw-versions.txt"
+  FWV="$FW/Versions/$(sed -n '1s|^\./||p' "$WORK/fw-versions.txt")"
   [ -f "$WORK/s/Payload/$FWV/_CodeSignature/CodeResources" ] || fail "the framework $FWV isn't signed as a bundle"
 fi
 listing "$WORK/s/Payload" | { if [ -n "$FWV" ]; then grep -v -e "^\./$FWV/_CodeSignature " -e "^\./$FWV/_CodeSignature/CodeResources "; else cat; fi; } > "$WORK/slist.txt"

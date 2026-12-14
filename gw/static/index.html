@@ -420,6 +420,9 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
 .no-subs-note { display: none; } .no-subs .no-subs-note { display: list-item; }   /* only where subscriptions aren't built in (the initech's review 8, note 3) */   /* a build without subscription pass-through (initech, Nov 12 evening) */
 #report-offer { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 10px 20px;
                 background: var(--surface-2); border-bottom: 1px solid var(--border); border-left: 4px solid var(--warning); }
+#uac-caution { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 10px 20px;
+               background: var(--surface-2); border-bottom: 1px solid var(--border); border-left: 4px solid var(--warning); }
+#uac-caution #uc-text { flex: 1 1 420px; }
 #update-band { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 10px 20px;
                background: var(--surface-2); border-bottom: 1px solid var(--border); border-left: 4px solid var(--accent); }
 #update-band.hidden { display: none; }
@@ -427,6 +430,7 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
 /* on a short screen (main's top padding is 6px there) a band would touch the tiles below it: the 1280x800 gap
    (initech, Nov 19, at 1366x610) */
 @media (max-height: 780px) { #update-band:not(.hidden) ~ main, #report-offer:not(.hidden) ~ main { padding-top: 10px; } }
+@media (max-height: 780px) { #uac-caution:not(.hidden) ~ main { padding-top: 10px; } }
 #offline { position: sticky; top: 0; z-index: 50; padding: 10px 16px; background: var(--critical); color: #fff; font-weight: 600; text-align: center; }
 #exposed { padding: 8px 16px; background: #8a5a00; color: #fff; font-weight: 600; text-align: center; font-size: 13px; }
 .list > .card { margin-bottom: 12px; }
@@ -651,6 +655,9 @@ details.card > summary { font-size: 13.5px; }
 </header>
 <div id="report-offer" class="hidden" role="status"><span id="ro-text"></span><span class="spacer"></span>
   <button class="btn primary" id="ro-yes">Make a report</button><button class="btn" id="ro-no">No thanks</button></div>
+<!-- Windows gives programs administrator rights without asking (audit 2 item 10, 1.1): shown until "Don't show again" (initech, Dec 7: was "Got it") -->
+<div id="uac-caution" class="hidden" role="status"><span id="uc-text">Windows is set to give programs administrator rights without asking. An agent on an administrator account could then change Gorilla Warden's settings or stop it.</span><span class="spacer"></span>
+  <button class="btn primary" id="uc-how">How to fix it</button><button class="btn" id="uc-ok">Don't show again</button></div>
 <!-- a new version on offer (initech, Nov 18: updates are optional; the user picks the moment; his words Nov 19, waiting for his OK on the screenshot) -->
 <div id="update-band" class="hidden" role="status"><span id="ub-text"></span><span class="spacer"></span>
   <button class="btn primary" id="ub-now">Update now</button><button class="btn" id="ub-later">Later</button>
@@ -746,12 +753,13 @@ details.card > summary { font-size: 13.5px; }
         <label class="f">Unknown agent names: when a limit is reached
           <select name="on_limit"><option value="block" selected>Stop the agent and warn me</option><option value="warn">Just warn me, don't stop the agent</option></select></label>
         <p class="muted limit-note" style="font-size:12.5px">Before a request is sent, a stop limit sets aside room for its longest possible answer and refuses the request if that wouldn&#39;t fit. It can still be passed when the provider counts more than estimated, for example a large attached document. <i>Just warn me</i> never stops a request, so usage can go past the limit.</p>
+        <p class="muted claude-code-tip" style="font-size:12.5px">Tip: Claude Code sends large requests, and each one is counted at its largest possible cost before it&#39;s sent. Give it at least a few dollars a day, or it may be stopped early.</p>
         <label class="f">Unknown agent names: max $ / 24 h each <input type="number" name="max_usd_per_day" min="0" step="0.01"></label>
         <label class="f">Unknown agent names: max tokens / 24 h each <input type="number" name="max_tokens_per_day" min="1"></label>
         <button class="btn primary" type="submit">Save</button>
       </form>
       <p class="muted" style="font-size:12.5px">When the total is reached, each agent does what its own setting says: agents set to block are stopped, the others are warned.</p>
-      <p class="muted loosen-note" style="font-size:12.5px">Changes that loosen protection ask for your dashboard password again. This stops an agent from raising its own limits.</p>
+      <p class="muted loosen-note" style="font-size:12.5px">Some changes, like raising a limit or adding a key, ask for your dashboard password. This way an agent on this computer can't change them on its own.</p>
       <div class="err" id="all-limits-err" role="alert"></div>
     </div>
     <div class="card" data-limits="agents" role="tabpanel">
@@ -848,11 +856,12 @@ details.card > summary { font-size: 13.5px; }
         <label class="f">Max tokens / hour <input type="number" name="max_tokens_per_hour" min="1"></label>
         <label class="f">Max tokens / 24 h (rolling) <input type="number" name="max_tokens_per_day" min="1"></label>
         <label class="f">Max $ / 24 h (rolling) <input type="number" name="max_usd_per_day" min="0" step="0.01"></label>
+        <p class="noprice total-note hidden" role="note"></p>
         <label class="f">Max tokens per job <input type="number" name="max_job_tokens" min="1"></label>
         <label class="f">Allowed models (separate with commas; empty = any) <input type="text" name="allowed_models" placeholder="any"></label>
         <button class="btn primary" type="submit">Add agent</button>
       </form>
-      <p class="muted loosen-note" style="font-size:12.5px">Changes that loosen protection ask for your dashboard password again. This stops an agent from raising its own limits.</p>
+      <p class="muted loosen-note" style="font-size:12.5px">Some changes, like raising a limit or adding a key, ask for your dashboard password. This way an agent on this computer can't change them on its own.</p>
       <div class="err" id="agent-err" role="alert"></div>
     </details>
     </div>
@@ -930,7 +939,7 @@ details.card > summary { font-size: 13.5px; }
         <!-- Initech, Nov 26 (26c, line 2 in his words) -->
         <li><b>New agent names get the Limits for all agents.</b> A program can start helper agents or run under a new name. Each new name gets the Limits for all agents (Limits tab). Gorilla Warden sets these for you: a $50-a-day total at setup, and when you add your first agent, new names get that agent's limits. If you clear the limits for new names, they have none of their own; only the total, if it is still set, applies.</li>
         <!-- audit 2, item 3 (initech, Nov 25: his wording) -->
-        <li><b>The loop stop catches an agent repeating the same tool calls and getting the same results</b> (any result: an error, “pending” or nothing). One call is stopped at its 6th identical result. A cycle of 2 or 3 calls is stopped after 6 turns. A cycle of 4 to 6 calls is stopped after going round twice. It doesn't catch a cycle of 7 or more calls, or an agent trying different things that all fail. Spend limits are the backstop: set one on every agent.<br>An agent waiting on a status that never changes can be stopped too. If that's expected, release it (Active AI Agents → Release) or raise its loop number.<br><small class="muted">Advanced: loop_threshold in gorilla-warden.toml (default 6, for all agents or one agent). Several calls in one turn count as one turn.</small></li>
+        <li><b>The loop stop catches an agent repeating the same tool calls and getting the same results</b> (any result: an error, “pending” or nothing). One call is stopped at its 6th identical result. A cycle of 2 or 3 calls is stopped after 6 turns. A cycle of 4 to 6 calls is stopped after going round twice. It doesn't catch a cycle of 7 or more calls, or an agent trying different things that all fail. Spend limits are the backstop: set one on every agent.<br>An agent waiting on a status that never changes can be stopped too. If that's expected, release it (Active AI Agents → Release) or raise its loop number.<br><small class="muted">Advanced: the number 6 can be changed in the settings file (loop_threshold), for all agents or one agent. Several tool calls in one turn count as one.</small></li>
         <!-- The initech's review 8, note 3 -->
         <li class="no-subs-note"><b>Subscriptions: not supported yet.</b> Function awaiting providers' approval. API keys only.</li>
         <li><b>When Disarmed (Watch only), Gorilla Warden watches and alerts, but doesn't stop, trim or change anything.</b></li>
@@ -938,8 +947,7 @@ details.card > summary { font-size: 13.5px; }
         <!-- Initech, Nov 26 (26c, line 1 OK as written) -->
         <li><b>An agent running as you can take a program out of Gorilla Warden.</b> Connecting a program only changes where it sends its requests, in the program's own settings file. An agent can change that back and send requests straight to the provider. A dashboard password can't prevent this. It only works if the program has a real provider key or sign-in, so where you can, give agents a Gorilla Warden agent token instead of the real key.</li>
         <!-- audit 2, item 6 (initech, Nov 25: OK as written) -->
-        <li><b>On Windows, the protection relies on Windows asking before a program gets administrator rights.</b> If Windows is set to never ask, an agent running on an administrator account could change Gorilla Warden's settings or stop it. To keep Windows asking: Start menu → type <b>UAC</b> → <b>Change User Account Control settings</b> → any setting except <b>Never notify.</b><br><small class="muted">Advanced: User Account Control off, or ConsentPromptBehaviorAdmin = 0 (approve without asking).</small></li>
-        <li><b>On Windows, uninstalling disconnects only your own agents.</b> If other people use this PC and connected agents through Gorilla Warden, each of them should click the Gorilla Warden icon next to the clock → <b>Disconnect all</b> before it is uninstalled. Otherwise their agents keep sending requests to Gorilla Warden after it's gone, and fail.</li>
+        <li><b>On Windows, the protection relies on Windows asking before a program gets administrator rights.</b> If Windows is set to never ask, an agent running on an administrator account could change Gorilla Warden's settings or stop it. To keep Windows asking: Start menu → type <b>UAC</b> → <b>Change User Account Control settings</b> → any setting except <b>Never notify.</b><br><small class="muted">Advanced: this applies when User Account Control is off, or set to approve administrator rights without asking (ConsentPromptBehaviorAdmin = 0).</small></li>
         <li><b>Costs are estimates</b> from Gorilla Warden's price table, not the provider's bill. They can differ when a provider changes its prices before the table is updated, or bills something the table doesn't price yet.</li>
         <li><b>Requests to xAI:</b> Gorilla Warden removes xAI's retired Live Search setting, which xAI now refuses, so grok-cli works. Nothing else in the request changes<span class="subs-only">, and subscription traffic is never touched</span>.</li>
         <li><b>Updates restart Gorilla Warden.</b> It's down for a second or two (in our tests: under 1 on a Mac and on Linux, about 2 on Windows), or up to 10 seconds if an answer is still coming in. Agents' requests wait or fail during that time, and an answer still in progress is cut off.</li>
@@ -982,7 +990,7 @@ details.card > summary { font-size: 13.5px; }
 <dialog id="resume-dlg" aria-labelledby="resume-title" aria-describedby="resume-head"><h2 id="resume-title" style="margin-top:0">Resume</h2><p id="resume-head"></p>
 <p><label for="resume-value">Raise its limit to</label> <span id="resume-pre"></span><input id="resume-value" inputmode="decimal" autocomplete="off" aria-label="New limit" style="width:9em"><span id="resume-post"></span> This stays raised.</p>
 <p id="resume-shared" hidden></p><p><a href="#limits" id="resume-limits">Open Limits page</a></p>
-<p>If your agent already ended its run, tell it to continue.</p><p class="muted loosen-note" style="font-size:12.5px">Changes that loosen protection ask for your dashboard password again. This stops an agent from raising its own limits.</p><p id="resume-err" class="p-warn" role="alert" hidden></p>
+<p>If your agent already ended its run, tell it to continue.</p><p class="muted loosen-note" style="font-size:12.5px">Some changes, like raising a limit or adding a key, ask for your dashboard password. This way an agent on this computer can't change them on its own.</p><p id="resume-err" class="p-warn" role="alert" hidden></p>
 <div class="row" style="justify-content:flex-end;gap:8px;margin-top:12px"><button class="btn" id="resume-cancel">Cancel</button><button class="btn primary" id="resume-ok">Resume</button></div></dialog>
 <dialog id="dlg" aria-labelledby="dlg-title"><div id="dlg-body"></div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" id="dlg-close">Close</button></div></dialog>
 

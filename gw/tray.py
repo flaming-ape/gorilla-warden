@@ -20,6 +20,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -676,6 +677,114 @@ def start_set_password(tell, tlog=None, user: str | None = None, popen=subproces
     return True
 
 
+UNINSTALL = "Uninstall Gorilla Warden..."
+# The initech's approved wording (Nov 29 18:20, decision 18:32 point 5; 1.1 item #1)
+UNINSTALL_TITLE = "Uninstall Gorilla Warden and delete everything?"
+UNINSTALL_TEXT = ("This removes Gorilla Warden from this computer for every user: the program, the background service, "
+                  "your agents' limits, saved provider keys, usage history and logs. Your agents will go straight to "
+                  "their providers again, with no limits. This can't be undone.\n\nType DELETE to confirm.")
+MAC_UNINSTALL_SH = "/Library/GorillaWarden/app/uninstall.sh"      # the .pkg's (root's); packaging/make_macos_pkg.py
+# the system's administrator dialog; the script is an argument (quoted form), never part of the AppleScript
+MAC_UNINSTALL = ("on run argv", 'do shell script (quoted form of item 1 of argv) & " --purge --confirmed" with prompt '
+                 '"Gorilla Warden wants to uninstall itself and delete everything." with administrator privileges',
+                 "end run")
+
+
+def uninstall_command_mac(problem=None, script: str = MAC_UNINSTALL_SH,
+                          osascript: str = OSASCRIPT) -> tuple[list[str] | None, str]:
+    """"Uninstall Gorilla Warden..." on the macOS system install, after DELETE was typed: the Mac's administrator
+    dialog, then the .pkg's uninstall.sh --purge --confirmed as root. The script by its full path, root's and
+    unchangeable by anyone else (as for Update now: the password must never go to something an agent could have put
+    there); else None and the line to run in Terminal."""
+    from . import service
+    problem = problem or service.program_problem
+    by_hand = f"sudo {script} --purge"
+    if problem([script], None) or not os.path.isfile(script):
+        return None, by_hand
+    if not os.path.isfile(osascript) or problem([osascript], None):
+        return None, by_hand
+    cmd = [osascript]
+    for line in MAC_UNINSTALL:
+        cmd += ["-e", line]
+    return cmd + [script], by_hand
+
+
+LINUX_UNINSTALL_APPS = (SYSTEM_APP, "/opt/gorilla-warden/gorilla-warden")    # one-line --system install; the .deb
+
+
+def uninstall_command_linux(problem=None, apps=LINUX_UNINSTALL_APPS, pkexec=PKEXEC,
+                            isfile=os.path.isfile) -> tuple[list[str] | None, str]:
+    """"Uninstall Gorilla Warden..." on the Linux system install, after DELETE was typed: the desktop's own password
+    prompt (pkexec), then the installed program's `service uninstall --system --purge --confirmed --remove-app` as
+    root. The program and pkexec by their full paths, root's and unchangeable by anyone else (as for Update now: the
+    password must never go to something an agent could have put there); else None and the line to run by hand."""
+    from . import service
+    problem = problem or service.program_problem
+    app = next((a for a in apps if isfile(a) and not problem([a], None)), None)
+    by_hand = "sudo gorilla-warden service uninstall --system --purge --confirmed --remove-app"
+    if app is None:
+        return None, by_hand
+    pk = next((p for p in pkexec if isfile(p) and not problem([p], None)), None)
+    if pk is None:
+        return None, by_hand
+    return [pk, app, "service", "uninstall", "--system", "--purge", "--confirmed", "--remove-app"], by_hand
+
+
+WIN_UNINST_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\GorillaWarden"     # installer.nsi UNINST_KEY
+
+
+def _win_install_location() -> str | None:      # pragma: no cover (Windows)
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, WIN_UNINST_KEY, 0,
+                            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+            return winreg.QueryValueEx(k, "InstallLocation")[0]
+    except OSError:
+        return None
+
+
+def uninstall_command_win(own_exe: str | None = None, location=_win_install_location,
+                          isfile=os.path.isfile) -> tuple[list[str] | None, str]:
+    """"Uninstall Gorilla Warden..." on Windows, after DELETE was typed: the installer's own uninstall.exe, silent,
+    deleting everything (/PURGE: the service's data, the master key, each user's own folder), started through
+    Windows' administrator box (start_uninstall's popen: _win_runas). Only from the installed tray: its folder must be
+    the one the installer recorded (HKLM, administrators only; the installer locks that folder to administrators,
+    service.windows_program_acl), so the box is only ever for Flaming Ape's signed uninstaller. Else None and the
+    line to run by hand."""
+    own = os.path.dirname(os.path.abspath(own_exe or sys.executable))
+    exe = os.path.join(own, "uninstall.exe")
+    by_hand = f'"{exe}" /PURGE'
+    loc = location()
+    if not loc or os.path.normcase(os.path.realpath(loc.rstrip("\\/"))) != os.path.normcase(os.path.realpath(own)):
+        return None, by_hand
+    if not isfile(exe):
+        return None, by_hand
+    return [exe, "/S", "/PURGE"], by_hand
+
+
+def start_uninstall(ask_delete, tell, tlog=None, popen=subprocess.Popen, command=uninstall_command_mac,
+                    where: str = "in Terminal") -> bool:
+    """The menu row's click: the warning window (ask_delete(title, text) -> what was typed, None for Cancel); only
+    DELETE exactly goes on, to the administrator dialog and the removal, in the background."""
+    typed = ask_delete(UNINSTALL_TITLE, UNINSTALL_TEXT)
+    if (typed or "").strip() != "DELETE":
+        if tlog is not None:
+            tlog.write("Uninstall: cancelled" if typed is None else "Uninstall: DELETE not typed; nothing removed")
+        if typed is not None:
+            tell("Gorilla Warden", "Nothing was removed: the box needs the word DELETE, in capital letters.")
+        return False
+    cmd, by_hand = command()
+    if cmd is None:
+        tell("Gorilla Warden", "Gorilla Warden couldn't be removed from here, because its program files don't look as "
+                               "installed. Ask an administrator of this computer to remove it.\n\n"
+                               f"Advanced, {where}: {by_hand}")
+        return False
+    if tlog is not None:
+        tlog.write("Uninstall: DELETE typed; asking for the administrator's password")
+    popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return True
+
+
 _asked = [None]     # when the tray last asked for the password (start_update_now)
 
 
@@ -785,6 +894,7 @@ class TrayState:
         self.proxy_url, self.ui_url, self.opener, self.prober = proxy_url, ui_url, opener, prober
         self.light = light          # LightReader, or None (no caution light)
         self.set_password = None    # () -> None: macOS system install, "Set dashboard password..." (initech, Nov 18)
+        self.uninstall = None       # () -> None: "Uninstall Gorilla Warden...", the menu's last row (1.1, initech, Nov 29)
         self.connector, self.tell = connector, tell      # tell(title, text): a message box on Windows
         # ask(title, text) -> True for Yes (a Yes/No box on Windows); restart(): restart the computer. Both only
         # for "Restart now" after connecting a program that reads its address at sign-in (plan 4)
@@ -802,6 +912,8 @@ class TrayState:
         items, progs = list(MENU), []
         if self.set_password is not None:       # before the separator above Quit
             items.insert(len(items) - 2, (SET_PASSWORD, "set-password"))
+        if self.uninstall is not None:          # at the bottom, under Quit
+            items += [(None, None), (UNINSTALL, "uninstall")]
         if self.lit:        # first, while the icon blinks
             items = [("Acknowledge" + (f" {n} alerts" if (n := int(self.light.light.get("count") or 0)) > 1
                                        else " alert"), "ack"), ("Open the alert", "alert"), (None, None)] + items
@@ -897,6 +1009,8 @@ class TrayState:
             self.quit = True
         elif action == "set-password" and self.set_password is not None:
             self.set_password()
+        elif action == "uninstall" and self.uninstall is not None:
+            self.uninstall()
         elif action.startswith("connect:") and self.connector is not None:
             if self._may_connect(action.split(":", 1)[1]):
                 self._change(action)
@@ -1021,6 +1135,13 @@ def main(argv: list[str]):      # pragma: no cover (Windows)
         from urllib.parse import urlparse
         return programs_report(TrayState(proxy_url, ui_url, connector=Connector(urlparse(proxy_url).port or 8790)),
                                data_dir())
+    if argv and argv[0] == "--show-uninstall-window":
+        # the Uninstall window alone, nothing removed whatever is typed (the VM desktop check takes its picture)
+        from .app import data_dir
+        typed = _win_ask_delete(UNINSTALL_TITLE, UNINSTALL_TEXT)
+        TrayLog(data_dir()).write("uninstall window shown (test): " + ("cancelled" if typed is None else
+                                                                        f"{len(typed)} characters typed"))
+        return 0
     link, ddir = link_args(argv)
     if link is not None:
         return run_link(link, *urls(ddir))
@@ -1046,6 +1167,71 @@ def _win_ask(title, text) -> bool:      # pragma: no cover (Windows)
     import win32con
     return win32api.MessageBox(0, text, title, win32con.MB_YESNO | win32con.MB_ICONQUESTION
                                | win32con.MB_SETFOREGROUND | win32con.MB_DEFBUTTON2) == win32con.IDYES
+
+
+UNINSTALL_BUTTON, UNINSTALL_EDIT = 101, 100
+
+
+def _win_delete_template(title: str, text: str) -> list:
+    """The Windows "Uninstall Gorilla Warden..." window (a dialog template, dialog units): the stop sign, the initech's text,
+    a box to type in, Uninstall and Cancel; Cancel is the default button, as on the Mac."""
+    import win32con
+    child = win32con.WS_CHILD | win32con.WS_VISIBLE
+    return [[title, (0, 0, 280, 124), win32con.DS_MODALFRAME | win32con.WS_POPUP | win32con.WS_VISIBLE
+             | win32con.WS_CAPTION | win32con.WS_SYSMENU | win32con.DS_SETFONT | win32con.DS_CENTER
+             | win32con.DS_SETFOREGROUND, None, (9, "Segoe UI")],
+            [0x82, "", 102, (10, 10, 21, 20), child | win32con.SS_ICON],
+            [0x82, text, -1, (40, 10, 230, 66), child | win32con.SS_LEFT],
+            [0x81, "", UNINSTALL_EDIT, (40, 80, 230, 14), child | win32con.WS_BORDER | win32con.WS_TABSTOP
+             | win32con.ES_AUTOHSCROLL],
+            [0x80, "Uninstall", UNINSTALL_BUTTON, (150, 102, 58, 15), child | win32con.WS_TABSTOP
+             | win32con.BS_PUSHBUTTON],
+            [0x80, "Cancel", win32con.IDCANCEL, (212, 102, 58, 15), child | win32con.WS_TABSTOP
+             | win32con.BS_DEFPUSHBUTTON]]
+
+
+def _win_ask_delete(title, text) -> str | None:      # pragma: no cover (Windows)
+    """What was typed when Uninstall was clicked; None for Cancel, Esc or the window's X."""
+    import win32api
+    import win32con
+    import win32gui
+    typed = [None]
+
+    def proc(hwnd, msg, wparam, lparam):
+        if msg == win32con.WM_INITDIALOG:
+            win32gui.SendMessage(win32gui.GetDlgItem(hwnd, 102), win32con.STM_SETICON,
+                                 win32gui.LoadIcon(0, win32con.IDI_HAND), 0)
+            win32gui.SetFocus(win32gui.GetDlgItem(hwnd, UNINSTALL_EDIT))
+            return False        # focus set here: in the box, so typing goes there
+        if msg == win32con.WM_COMMAND:
+            cid = win32api.LOWORD(wparam)
+            if cid == UNINSTALL_BUTTON:
+                typed[0] = win32gui.GetDlgItemText(hwnd, UNINSTALL_EDIT)
+                win32gui.EndDialog(hwnd, 1)
+                return True
+            if cid == win32con.IDCANCEL:
+                win32gui.EndDialog(hwnd, 0)
+                return True
+        if msg == win32con.WM_CLOSE:
+            win32gui.EndDialog(hwnd, 0)
+            return True
+        return False
+
+    win32gui.DialogBoxIndirect(win32api.GetModuleHandle(None),
+                               _win_delete_template(title, text.replace("\n", "\r\n")), 0, proc)
+    return typed[0]
+
+
+def _win_runas(tlog):      # pragma: no cover (Windows)
+    """start_uninstall's popen on Windows: the program through Windows' administrator box (UAC). Cancelled there:
+    logged, nothing else (the person said no)."""
+    def start(cmd, **_kw):
+        import ctypes
+        r = ctypes.windll.shell32.ShellExecuteW(None, "runas", cmd[0], subprocess.list2cmdline(cmd[1:]), None, 1)
+        if r <= 32:
+            tlog.write("Uninstall: not started at the administrator's box" + (" (cancelled)" if r == 5 else
+                                                                               f" (error {r})"))
+    return start
 
 
 def _win_restart():      # pragma: no cover (Windows)
@@ -1090,6 +1276,10 @@ def run(proxy_url: str = "http://127.0.0.1:8790", ui_url: str = "http://127.0.0.
     tlog.write(f"tray started (dashboard {ui_url})")
     state = TrayState(proxy_url, ui_url, connector=Connector(_p(proxy_url).port or 8790), tell=tell, ask=ask,
                       restart=restart, light=LightReader(ui_url), confirm=_win_confirm)
+    if uninstall_command_win()[0] is not None:     # the installed tray only (1.1 item #1, initech, Nov 29)
+        state.uninstall = lambda: start_uninstall(_win_ask_delete, tell, tlog, popen=_win_runas(tlog),
+                                                  command=uninstall_command_win,
+                                                  where="in a Command Prompt opened as administrator")
     blink = {"on": False}       # the lit icon's turn (BLINK_S)
     ids = {}
     msg_notify = win32con.WM_USER + 20

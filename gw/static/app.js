@@ -54,7 +54,7 @@ async function api(method, path, body) {
   if (r.status === 403 && data.password_needed && body && typeof body === "object") {
     const pw = await promptDlg("Type your dashboard password", data.error, "Confirm", "", true);
     if (pw === null || pw === "") {
-      const err = new Error("Nothing was changed: changes that loosen protection need your dashboard password.");
+      const err = new Error("Nothing was changed. This change needs your dashboard password.");
       err.status = 403; err.cancelled = true; throw err;
     }
     return api(method, path, {...body, confirm_password: pw});
@@ -265,6 +265,33 @@ $("#ro-yes").onclick = () => {
   $("#rp-form [name=what]").value = why ? `Gorilla Warden said: ${why}\n\n` : "";
 };
 $("#ro-no").onclick = reportOfferSeen;
+// Windows set to approve administrator rights without asking (audit 2 item 10, gw/uaccaution.py): once, until "Don't show again"
+// (initech, Dec 7, 1.1 review item 6: "Got it" next to the window's own "Close" couldn't be told apart; now named for what it does)
+let UAC = null;
+function renderUacCaution(u) {
+  UAC = u || null;
+  $("#uac-caution").classList.toggle("hidden", !UAC);
+}
+async function uacCautionSeen() {
+  try { renderUacCaution((await api("POST", "/api/uac-caution/seen", {})).uac_caution); } catch (e) {}
+}
+$("#uc-ok").onclick = uacCautionSeen;
+$("#uc-how").onclick = () => {
+  const adv = UAC && UAC.reason === "off" ? "User Account Control is off (EnableLUA = 0)."
+    : "Administrators are approved without a prompt (ConsentPromptBehaviorAdmin = 0).";
+  $("#dlg-body").innerHTML = `<h2>Turn the Windows administrator prompt back on</h2>
+    <p class="sub">Gorilla Warden relies on Windows asking before a program gets administrator rights. Right now Windows doesn't ask, so an agent running on an administrator account could change Gorilla Warden's settings or stop it.</p>
+    <ol style="margin:8px 0 8px 18px;padding:0;line-height:1.6">
+      <li>Open the Start menu and type <b>UAC</b>.</li>
+      <li>Click <b>Change User Account Control settings</b>.</li>
+      <li>Move the slider to any setting except <b>Never notify</b>, then click <b>OK</b>.</li>
+      <li>Restart the computer if Windows asks you to.</li></ol>
+    <p class="muted">If the slider can't be moved, your organization manages this setting: ask your IT team.</p>
+    <p class="muted" style="font-size:12px">Advanced: ${adv}</p>
+    <div class="row"><button class="btn" id="uc-dlg-ok">Don't show again</button></div>`;
+  $("#uc-dlg-ok").onclick = () => { uacCautionSeen(); $("#dlg").close(); };
+  openDlg();
+};
 // report a bug (plan 10, the initech's Oct 16 notice): built by the dashboard, shown in full and editable; it only leaves this
 // computer when the user saves it or sends it from their own mail program. Nothing is sent by Gorilla Warden itself.
 $("#report").onclick = () => {
@@ -964,9 +991,34 @@ function connTitle(c) {
 const recent = (ts) => ts.filter(t => t > Date.now() / 1000 - 60).length;   // events since the snapshot, last minute
 // next to every limit setting (the initech's words, Nov 1)
 // audit 2 (the fixer's Q11, initech, Nov 24): on every page that can loosen protection; the server asks (gw/loosen.py)
-const LOOSEN_TEXT = "Changes that loosen protection ask for your dashboard password again. This stops an agent from raising its own limits.";
+const LOOSEN_TEXT = "Some changes, like raising a limit or adding a key, ask for your dashboard password. This way an agent on this computer can't change them on its own.";
 const LOOSEN_NOTE = `<p class="muted loosen-note" style="font-size:12.5px">${LOOSEN_TEXT}</p>`;
 const LIMIT_NOTE = `<p class="muted limit-note" style="font-size:12.5px">Before a request is sent, a stop limit sets aside room for its longest possible answer and refuses the request if that wouldn&#39;t fit. It can still be passed when the provider counts more than estimated, for example a large attached document. <i>Just warn me</i> never stops a request, so usage can go past the limit.</p>`;
+// Add an agent (initech, Nov 26, 1.1 list #4): when the agent's daily limit is above the total for all agents (or it has
+// none), say the total stops it first. The total is never raised for the user. Only for "Stop": a warn-only agent is
+// only warned at the total (guard.check turns every limit into a warning for it).
+const TOTAL_NOTE = `<p class="noprice total-note hidden" role="note"></p>`;
+function totalNoteText(d) {
+  const L = (STATE && STATE.limits) || {}, t = L.total_effective || L.total || {};   // what's enforced (with [machine])
+  if ((d.on_limit || "block") !== "block") return "";
+  const own = (k) => String(d[k] ?? "").trim() === "" ? null : Number(d[k]);
+  const dollars = (n) => Number.isInteger(n) ? "$" + n.toLocaleString() : fmtUsd(n);
+  const out = [];
+  if (d.max_usd_per_day !== undefined && t.max_usd_per_day != null &&
+      (own("max_usd_per_day") === null || own("max_usd_per_day") > t.max_usd_per_day))
+    out.push(`Your total for all agents is ${dollars(t.max_usd_per_day)} a day, so this agent will stop at ${dollars(t.max_usd_per_day)}.`);
+  if (d.max_tokens_per_day !== undefined && t.max_tokens_per_day != null &&
+      (own("max_tokens_per_day") === null || own("max_tokens_per_day") > t.max_tokens_per_day))
+    out.push(`Your total for all agents is ${fmtCount(t.max_tokens_per_day)} tokens a day, so this agent will stop at ${fmtCount(t.max_tokens_per_day)} tokens.`);
+  return out.length ? out.join(" ") + " Raise it on the Limits tab." : "";
+}
+function watchTotalNote(form) {
+  const p = form.querySelector(".total-note");
+  if (!p) return;
+  const show = () => { const s = totalNoteText(Object.fromEntries(new FormData(form))); p.textContent = s; p.classList.toggle("hidden", !s); };
+  form.addEventListener("input", show); form.addEventListener("change", show); show();
+  return show;
+}
 // the fleet view (initech, Nov 1): above 25 agents (or switched on), a box of stopped agents, one of agents to watch,
 // and one summary line for the rest; the server puts each agent in exactly one box (gw/ui.py fleet_summary)
 const FLEET_MODE_KEY = "gw-fleet-view";
@@ -1257,6 +1309,10 @@ function confirmDlg(title, text, ok, opts = {}) {
 }
 const alertDlg = (text, title = "Gorilla Warden") => confirmDlg(title, text, "OK", {alone: true});
 const promptDlg = (title, text, ok, value = "", secret = false) => confirmDlg(title, text, ok, {value, secret});
+// a change refused for want of the dashboard password: the box was cancelled, or too many wrong ones (a wrong one asks
+// again, api()). Nothing was saved, so a form shows the saved values again (initech, Dec 7, 1.1 review item 3: the field
+// still read 80 while the saved limit was 50)
+const passwordRefused = (err) => !!(err && (err.cancelled || err.status === 429));
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-field-reset]"); if (!b) return;
   e.preventDefault(); e.stopPropagation();
@@ -1691,7 +1747,7 @@ new ResizeObserver(() => { FLOW.lanesSig = null; drawLanes(); }).observe(documen
 // ---------------------------------------------------------------- connections
 async function loadState() {
   STATE = await api("GET", "/api/state");
-  renderMode(STATE.mode); renderReportOffer(STATE.report_offer);
+  renderMode(STATE.mode); renderReportOffer(STATE.report_offer); renderUacCaution(STATE.uac_caution);
   const ex = $("#exposed"); ex.textContent = "⚠ " + (STATE.exposure || ""); ex.classList.toggle("hidden", !STATE.exposure);   // audit F-006
   const keepProv = $("#conn-provider").value, keepConn = $("#agent-conn").value;  // re-render must not lose a choice
   $("#conn-provider").innerHTML = Object.entries(STATE.providers).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join("");
@@ -2351,6 +2407,8 @@ function limitsFrom(d) {
   s.allowed_models = has("allowed_models") ? d.allowed_models.split(",").map(x => x.trim()).filter(Boolean) : null;
   return s;
 }
+const showAdvTotalNote = watchTotalNote($("#agent-form"));
+$("#agent-adv").addEventListener("toggle", () => showAdvTotalNote && showAdvTotalNote());
 $("#agent-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const d = Object.fromEntries(new FormData(e.target));
@@ -2383,7 +2441,13 @@ $("#all-limits-form").addEventListener("submit", async (e) => {
       total: {max_usd_per_day: num(d.total_usd_per_day), max_tokens_per_day: num(d.total_tokens_per_day, true)},
       unknown_agents: {on_limit: d.on_limit, max_usd_per_day: num(d.max_usd_per_day), max_tokens_per_day: num(d.max_tokens_per_day, true)}});
     document.activeElement.blur(); renderAllLimits();
-  } catch (err) { $("#all-limits-err").textContent = err.message; }
+  } catch (err) {
+    $("#all-limits-err").textContent = err.message;
+    if (passwordRefused(err)) {   // back to the saved values (renderAllLimits leaves a form being typed in alone)
+      if (e.target.contains(document.activeElement)) document.activeElement.blur();
+      renderAllLimits();
+    }
+  }
 });
 function snippets(a, token) {
   const c = STATE.connections.find(x => x.id === a.connection_id);
@@ -2906,7 +2970,10 @@ function editLimits(a) {
       }
       $("#dlg").close();
     }
-    catch (err) { $("#lim-err").textContent = err.message; }
+    catch (err) {
+      if (passwordRefused(err)) editLimits(a);   // nothing saved: the window shows the saved settings again
+      $("#lim-err").textContent = err.message;
+    }
   });
   openDlg();
 }
@@ -3101,6 +3168,7 @@ function addFlow(step) {
         ${own ? `<label class="f">Daily token limit (empty = none) <input type="number" name="max_tokens_per_day" min="0" step="1000" placeholder="e.g. 20000000"></label>`
               : `<label class="f">Daily budget ($, empty = none) <input type="number" name="max_usd_per_day" min="0" step="0.01" value="20"></label>`}
         <label class="f">At the limit <select name="on_limit">${modeOptions("block")}</select></label>
+        ${TOTAL_NOTE}
         ${LIMIT_NOTE}
         <p class="muted" style="font-size:12.5px">Limits for all agents together are on the Limits tab; this agent's other limits are in its Settings on Active AI Agents.</p>
         <button class="btn primary" type="submit">Add agent</button>
@@ -3108,6 +3176,7 @@ function addFlow(step) {
       <div class="err" role="alert" id="add-err"></div>
       <div class="row" style="margin-top:12px">${back}</div>`;
     $("#add-back").onclick = () => addFlow(own ? 2 : 3);
+    watchTotalNote($("#add-agent-form"));
     $("#add-agent-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const d = Object.fromEntries(new FormData(e.target));

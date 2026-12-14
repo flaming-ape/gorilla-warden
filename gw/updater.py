@@ -730,7 +730,8 @@ def message(res: dict | None) -> str | None:
         return (f"The update to {to} had been cut off (for example by a restart) and couldn't be finished yet: "
                 f"{reason or 'it could not start'}. Gorilla Warden may be running either version. "
                 f"{RESTART_STEP}{check}")
-    return f"The update to {to} wasn't installed: {reason or 'it could not start'}." + (f"\nAdvanced: {adv}" if adv else "")
+    sep = ", " if reason.startswith("because ") else ": "     # "wasn't installed, because its installer isn't ..."
+    return f"The update to {to} wasn't installed{sep}{reason or 'it could not start'}." + (f"\nAdvanced: {adv}" if adv else "")
 
 
 async def maybe_install(reg, warden_id: str, keys=None, exe: str | None = None, home: str | None = None,

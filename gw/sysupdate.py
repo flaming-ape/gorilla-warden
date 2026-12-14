@@ -38,7 +38,8 @@ The hand-off (Linux): the dashboard's POST /api/update-now (gw/ui.py update_now)
 with its next programs report; the tray runs `pkexec <root's program> update system --to <ver>` (gw/tray.py
 start_update_now): the desktop's own administrator password prompt. The button: Settings > Updates and prices
 (Linux system install only; on-screen, waiting for the initech's OK). macOS: the root step is *_mac below (the signed
-list's .pkg through `installer`, the old app kept and put back on failure; docs/system-account-design.md); its
+list's .pkg, checked by macOS's pkgutil to be signed by Flaming Ape LLC's Developer ID (MAC_TEAM_ID), through
+`installer`, the old app kept and put back on failure; docs/system-account-design.md); its
 menu-bar hand-off and administrator dialog aren't built yet. Proven in a VM by harness/vm_system_proof.py part C (harness/vm_update_now.py:
 a proof build, pkexec in a terminal) once the initech runs it.
 
@@ -71,6 +72,13 @@ MAC_APP = "/Library/GorillaWarden/app"      # the .pkg's (packaging/make_macos_p
 MAC_STATE = "/Library/Application Support/GorillaWarden Update"     # root's, as STATE
 MAC_INSTALLER_TIMEOUT_S = 900.0
 MAC_UPDATING = "updating"   # in MAC_STATE while `installer` runs: the .pkg's postinstall doesn't open the dashboard
+# Flaming Ape LLC's Apple Team ID: Update now installs only a .pkg that macOS's pkgutil says is signed by an
+# Apple-issued "Developer ID Installer" certificate with this Team ID (1.1 list #3, initech, Nov 25; Mac signing plan,
+# Nov 18). A proof build that installs a test-signed .pkg changes this line on a branch that is never merged
+# (tests/test_sysupdate_mac.py checks the real one, so the gate stops such a branch).
+MAC_TEAM_ID = "3M7SZDD3AJ"
+MAC_PKGUTIL = "/usr/sbin/pkgutil"
+MAC_PKGUTIL_TIMEOUT_S = 120.0
 # again (the user clicked Update now in it; packaging/make_macos_pkg.py UPDATING)
 RECHECK_WAIT_S = 10.0       # the check once more, after the ports are known to be the service's
 
@@ -364,10 +372,54 @@ def mac_check_request(ver, app: str = MAC_APP) -> str:
     return cur
 
 
+# The initech's words (1.1 review item 7, Dec 7), shown as "The update to X wasn't installed, because ..." (updater.message)
+_NOT_OURS = ("because its installer isn't signed by Flaming Ape LLC, the maker of Gorilla Warden. Nothing changed. "
+             "Try again later. If it keeps happening, use Report a bug")
+
+
+def mac_pkg_signer(pkg: str, team: str = MAC_TEAM_ID, run=None) -> None:
+    """Root, macOS: raise UpdateError (plain words, details on the Advanced line) unless `pkgutil --check-signature`
+    says the .pkg is signed by a certificate Apple issued (its Developer ID chain, which pkgutil checks up to Apple's
+    root) and the signer, certificate 1, is a "Developer ID Installer" with Team ID `team`. The .pkg is in root's own
+    0700 folder (prepare_mac), so what is checked here is what `installer` gets."""
+    run = run or (lambda c: subprocess.run(c, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                           timeout=MAC_PKGUTIL_TIMEOUT_S,
+                                           env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C", "LANG": "C"}))
+    try:
+        r = run([MAC_PKGUTIL, "--check-signature", pkg])
+        out = r.stdout or ""
+        rc = r.returncode
+    except Exception as e:
+        raise UpdateError("couldn't check who signed this update's installer, so it wasn't installed; nothing changed. "
+                          f"Try again later; if it keeps happening, use Report a bug.\nAdvanced: {type(e).__name__}") \
+            from None
+    status, signer = "", ""
+    lines = out.splitlines()
+    for i, line in enumerate(lines):
+        t = line.strip()
+        if t.startswith("Status:") and not status:
+            status = t[len("Status:"):].strip()
+        elif t == "Certificate Chain:":
+            nxt = next((x.strip() for x in lines[i + 1:] if x.strip()), "")
+            signer = nxt[3:].strip() if nxt.startswith("1. ") else ""
+            break
+    prefix = "Developer ID Installer: "
+    got_team = ""
+    if signer.startswith(prefix) and signer.endswith(")") and " (" in signer:
+        got_team = signer[signer.rindex(" (") + 2:-1]
+    trusted = status.startswith("signed by a developer certificate issued by Apple")
+    if rc == 0 and trusted and signer.startswith(prefix) and got_team == team:
+        return
+    seen = f"Team ID {got_team}" if got_team else f"signer {signer or 'none'}"
+    raise UpdateError(f"{_NOT_OURS}\nAdvanced: pkgutil --check-signature: exit {rc}, status {status or 'none'}, "
+                      f"{seen} (expected a Developer ID Installer certificate with Team ID {team})")
+
+
 async def prepare_mac(ver: str, app: str = MAC_APP, state: str = MAC_STATE, keys=None, fetch_list=None,
-                      download=None, machine=None, clock=time.time, euid=None) -> str:
+                      download=None, machine=None, clock=time.time, euid=None, run=None) -> str:
     """Root, macOS: steps 1-3 above for the signed list's "macos" download (the arm64 .pkg), into a new 0700 folder
-    of root's in `state`. Returns the .pkg's path. Raises UpdateError (nothing changed)."""
+    of root's in `state`, then the signer check (mac_pkg_signer; `run` stands in for pkgutil in tests). Returns the
+    .pkg's path. Raises UpdateError (nothing changed, the download removed)."""
     mac_check_request(ver, app)
     if (machine or platform.machine)() != "arm64":
         raise UpdateError("updates are built for Apple-silicon Macs only (this one has an Intel processor); "
@@ -391,6 +443,11 @@ async def prepare_mac(ver: str, app: str = MAC_APP, state: str = MAC_STATE, keys
             raise UpdateError(f"{e}; nothing changed") from None
         raise UpdateError(f"couldn't download version {ver}; nothing changed. Check this computer's internet "
                           f"connection, then try again later.\nAdvanced: {type(e).__name__}") from None
+    try:
+        mac_pkg_signer(pkg, run=run)
+    except BaseException:
+        shutil.rmtree(d, ignore_errors=True)
+        raise
     return pkg
 
 

@@ -499,6 +499,98 @@ class InstallTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.ddir, service.PURGE_REQUEST)))
         self.assertTrue(os.path.exists(cfg))                        # the data folder is the uninstaller's job
 
+    def _asked(self):
+        """A data folder whose key is a file here (the test's stand-in for LocalSystem's Credential Manager), with
+        the uninstaller's request in it."""
+        from gw import app
+        os.makedirs(self.ddir)
+        cfg = app.ensure_config(self.ddir)
+        key = os.path.join(self.home, "keys", "master.key")
+        os.makedirs(os.path.dirname(key))
+        open(key, "w").close()
+        with open(cfg, encoding="utf-8") as f:
+            text = f.read()
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write(re.sub(r"(?m)^key_path\s*=.*$", f'key_path = "{key.replace(os.sep, "/")}"', text))
+        open(os.path.join(self.ddir, service.PURGE_REQUEST), "w").close()
+        return key
+
+    def test_purge_key_as_system_when_the_service_didnt(self):
+        """Audit 2 F-004: a service slow to stop (or not running) left its key; a one-time task as SYSTEM deletes
+        it, its answer is shown, and nothing of the task stays."""
+        import xml.etree.ElementTree as ET
+        key, ddir, seen = self._asked(), self.ddir, {}
+
+        class Task(FakeRunner):
+            def run(self, args, check=True):
+                if args[:2] == ["schtasks.exe", "/Create"]:
+                    with open(args[args.index("/XML") + 1], encoding="utf-16") as f:
+                        seen["xml"] = f.read()
+                if args[:2] == ["schtasks.exe", "/Run"]:     # Task Scheduler runs it as SYSTEM
+                    seen["code"] = service.purge_key_task_run(ddir)
+                return super().run(args, check)
+
+        r = Task()
+        msg = service.purge_key_as_system(ddir, r, CMD, sleep=lambda s: None)
+        self.assertIn("deleted its master key", msg)
+        self.assertEqual(seen["code"], 0)
+        self.assertFalse(os.path.exists(key))
+        self.assertEqual(sorted(os.listdir(ddir)), ["gorilla-warden.toml"])  # no request, answer or task file left
+        self.assertEqual([c[:2] for c in r.calls], [["schtasks.exe", "/Create"], ["schtasks.exe", "/Run"],
+                                                    ["schtasks.exe", "/Delete"]])
+        self.assertTrue(all(c[3] == service.PURGE_TASK for c in r.calls))
+        t = ET.fromstring(seen["xml"].encode("utf-16"))
+        ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+        self.assertEqual(t.find("t:Principals/t:Principal/t:UserId", ns).text, "S-1-5-18")
+        self.assertIsNone(t.find("t:Triggers", ns))         # runs once, by /Run; never at boot or later
+        self.assertEqual(t.find("t:Actions/t:Exec/t:Command", ns).text, CMD[0])
+        self.assertEqual(t.find("t:Actions/t:Exec/t:Arguments", ns).text,
+                         subprocess.list2cmdline(["service", "purge-key", "--as-system", "--data-dir", ddir]))
+
+    def test_purge_key_task_xml_odd_folder_and_source_run(self):
+        import xml.etree.ElementTree as ET
+        ddir = r'C:\Data & "keys" <x>\GW'
+        t = ET.fromstring(service.purge_task_xml(["C:\\py\\python.exe", "-m", "gw.app"], ddir,
+                                                 cwd="C:\\src & co").encode("utf-16"))
+        ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+        self.assertEqual(t.find("t:Actions/t:Exec/t:Arguments", ns).text, subprocess.list2cmdline(
+            ["-m", "gw.app", "service", "purge-key", "--as-system", "--data-dir", ddir]))
+        self.assertEqual(t.find("t:Actions/t:Exec/t:WorkingDirectory", ns).text, "C:\\src & co")
+
+    def test_purge_key_as_system_says_so_when_it_cant(self):
+        key = self._asked()
+        silent = FakeRunner()            # the task never answers
+        self.assertIsNone(service.purge_key_as_system(self.ddir, silent, CMD, wait=2, sleep=lambda s: None))
+        self.assertEqual(silent.calls[-1][:2], ["schtasks.exe", "/Delete"])
+        refused = FakeRunner(codes={("schtasks.exe", "/Create", "/TN"): 1})
+        self.assertIsNone(service.purge_key_as_system(self.ddir, refused, CMD, sleep=lambda s: None))
+        self.assertNotIn("/Run", [c[1] for c in refused.calls])
+        self.assertTrue(os.path.exists(key))
+        self.assertEqual(sorted(os.listdir(self.ddir)), ["gorilla-warden.toml", service.PURGE_REQUEST])
+        # the task itself failing: no answer, so the uninstaller says the key may stay
+        with mock.patch.object(service, "purge", side_effect=OSError("store refused")), \
+                mock.patch("sys.stderr"):
+            self.assertEqual(service.purge_key_task_run(self.ddir), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.ddir, service.PURGE_RESULT)))
+        # nothing asked: nothing run
+        none = FakeRunner()
+        self.assertIn("already deleted", service.purge_key_as_system(self.ddir, none, CMD))
+        self.assertEqual(none.calls, [])
+
+    def test_purge_key_command(self):
+        os.makedirs(self.ddir)
+        for answer, code in (("Gorilla Warden deleted its master key as asked by the uninstaller: x", 0),
+                             (None, 1)):
+            with mock.patch.object(service, "purge_key_as_system", return_value=answer) as p, \
+                    mock.patch("builtins.print") as out:
+                self.assertEqual(service.main(["purge-key", "--data-dir", self.ddir]), code)
+            p.assert_called_once()
+            self.assertEqual(p.call_args[0][0], os.path.abspath(self.ddir))
+            out.assert_called_once_with(answer or service.KEY_STAYS)
+        with mock.patch.object(service, "purge_key_task_run", return_value=0) as run:
+            self.assertEqual(service.main(["purge-key", "--as-system", "--data-dir", self.ddir]), 0)
+        run.assert_called_once_with(os.path.abspath(self.ddir))
+
 
 class StopEventTest(unittest.TestCase):
     def test_supervisor_stops_through_event(self):
@@ -511,7 +603,7 @@ class StopEventTest(unittest.TestCase):
         pp, up = port(), port()
         path = os.path.join(d, "gw.toml")
         with open(path, "w") as f:
-            f.write(f'[server]\nport = {pp}\ndb = "{d}/gw.db"\nkey_path = "{d}/k.key"\n[ui]\nport = {up}\n')
+            f.write(f'[server]\nport = {pp}\ndb = "{d}/gw.db"\nkey_path = "{d}/k.key"\nkey_store = "file"\n[ui]\nport = {up}\n')
         cfg = config_mod.load(path)
         stop = threading.Event()
         t = threading.Thread(target=app.supervise, args=(path, cfg, 1, False, stop))
@@ -593,7 +685,7 @@ class WindowsStopTest(unittest.TestCase):
         pp, up = port(), port()
         path = os.path.join(d, "gw.toml")
         with open(path, "w") as f:
-            f.write(f'[server]\nport = {pp}\ndb = "{d}/gw.db"\nkey_path = "{d}/k.key"\n[ui]\nport = {up}\n')
+            f.write(f'[server]\nport = {pp}\ndb = "{d}/gw.db"\nkey_path = "{d}/k.key"\nkey_store = "file"\n[ui]\nport = {up}\n')
         cfg = config_mod.load(path)
         started = []
 
@@ -849,7 +941,7 @@ class InstalledDataDirTest(unittest.TestCase):
         self.assertNotIn("service uninstall $PURGE || true", make_macos_pkg.UNINSTALL)
         # the system install's uninstall (the .pkg's default since Nov 18): stop before anything is removed
         self.assertRegex(make_macos_pkg.UNINSTALL,
-                         r'(?s)service uninstall --system \$PURGE \|\| RC=\$\?\n.*\[ "\$RC" = 2 \] && \{ .*exit 1; \}\n'
+                         r'(?s)service uninstall --system \$PURGE \$CONFIRMED \|\| RC=\$\?\n.*\[ "\$RC" = 2 \] && \{ .*exit 1; \}\n'
                          r'.*\nelse\n.*\nfi\n.*rm -f')
         bat = open(os.path.join(os.path.dirname(__file__), "..", "packaging", "windows", "uninstall.bat")).read()
         self.assertLess(bat.index('if "%errorlevel%"=="2"'), bat.index("taskkill"))

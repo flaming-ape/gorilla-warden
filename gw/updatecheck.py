@@ -51,9 +51,23 @@ RELEASE_KEYS: dict[str, str] = {
 # GW_NO_DESKTOP_ALERTS, tests/test_quiet_harness.py): no test run reaches GitHub or shows a real offer.
 TEST_SWITCHES = ("GW_NO_UPDATE_CHECK", "GW_NO_DESKTOP_ALERTS")
 
-MANIFEST_URL = "https://github.com/flaming-ape/gorilla-warden/releases/latest/download/manifest.json"
+# Where the signed file lives (1.1 item #11, docs/design-update-file-address.md). Releases published after
+# GitHub's release immutability is turned on can't have their files replaced, so the file that is re-signed every
+# 35 days and changed when a rollout widens lives on its own branch of the public repo. The newest release still
+# carries its own copy (put on while it is a draft), which is where 0.7.x looks: it is tried when the branch's
+# copy can't be had (blocked host, gone, unreadable), so a firewall that allows only github.com still updates.
+MANIFEST_URL = "https://raw.githubusercontent.com/flaming-ape/gorilla-warden/update-file/manifest.json"
+RELEASE_MANIFEST_URL = "https://github.com/flaming-ape/gorilla-warden/releases/latest/download/manifest.json"
 # the newest release's page, where a copy that can't update itself downloads it (the banner links it; initech, Nov 19)
-RELEASE_PAGE = MANIFEST_URL.rsplit("/download/", 1)[0]
+RELEASE_PAGE = RELEASE_MANIFEST_URL.rsplit("/download/", 1)[0]
+
+
+def addresses(url: str | None = None) -> tuple[str, ...]:
+    """The addresses to try, in order: a mirror set in the settings file ([updates] url) alone; otherwise the
+    branch copy, then the newest release's copy."""
+    if url and url != MANIFEST_URL:
+        return (url,)
+    return tuple(dict.fromkeys((MANIFEST_URL, RELEASE_MANIFEST_URL)))   # (a proof build sets both alike)
 CHOICES = ("auto", "notify", "off")
 EVERY_S = 86400
 MAX_BYTES = 512 * 1024
@@ -367,13 +381,24 @@ async def download(url: str, path: str, sha256: str, max_bytes: int = MAX_PACKAG
         raise
 
 
-async def fetch_list(url: str, proxy: str | None = None) -> bytes:
+async def fetch_list(url: str | None = None, proxy: str | None = None, keys=None) -> bytes:
     """The signed release list, as the daily check gets it (the root step of Update now on a Linux system install,
-    gw/sysupdate.py, gets it this way too, from the built-in address)."""
+    gw/sysupdate.py, gets it this way too, from the built-in addresses). Each address of addresses(url) in turn;
+    the first whose file is signed with a built-in key wins. If none, the first address's failure is raised."""
     import aiohttp
+    first, urls = None, addresses(url)
     async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=tls.client_context()),
                                      cookie_jar=aiohttp.DummyCookieJar()) as s:
-        return await fetch(s, url, proxy=proxy)
+        if len(urls) == 1:                 # a mirror: its file is checked by the caller, as before
+            return await fetch(s, urls[0], proxy=proxy)
+        for u in urls:
+            try:
+                raw = await fetch(s, u, proxy=proxy)
+                verify(raw, keys)
+                return raw
+            except (ManifestError, aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+                first = first or e
+    raise first
 
 
 async def check_once(reg, url: str, keys=None, now: float | None = None, proxy: str | None = None) -> dict:
@@ -383,9 +408,7 @@ async def check_once(reg, url: str, keys=None, now: float | None = None, proxy: 
     st = status(reg)
     st["last_try"] = now
     try:
-        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=tls.client_context()),
-                                         cookie_jar=aiohttp.DummyCookieJar()) as s:
-            raw = await fetch(s, url, proxy=proxy)
+        raw = await fetch_list(url, proxy=proxy, keys=keys)
         accept(reg, raw, now, keys)
         st.update(last_ok=now, error=None, error_advanced=None)
     except ManifestError as e:

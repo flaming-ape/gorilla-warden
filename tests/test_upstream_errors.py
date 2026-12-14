@@ -52,9 +52,9 @@ class ProductionServer(TestServer):
 class UpstreamErrorTest(unittest.IsolatedAsyncioTestCase):
     server = TestServer
 
-    async def proxy(self, up, agents=None):
+    async def proxy(self, up, agents=None, provider_wait_s=None):
         cfg = config.Config(db=os.path.join(tempfile.mkdtemp(), "t.db"), test_mode=True,
-                            upstreams={"openai": up, "anthropic": up})
+                            upstreams={"openai": up, "anthropic": up}, provider_wait_s=provider_wait_s)
         cfg.agents = agents or {}
         client = TestClient(self.server(proxy_app(cfg)))
         await client.start_server()
@@ -140,6 +140,38 @@ class UpstreamErrorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 502)
         self.assertIn(f"provider at 127.0.0.1:{up.port} sent nothing", msg)
         self.assertIn("stopped waiting", msg)
+
+    async def test_provider_wait_setting(self):
+        # [server] provider_wait_s replaces the 10 minutes (Dec 2: Hermes waits 30 minutes itself, so on a slow local
+        # model Warden gave up first): a provider slower than the default but within the setting is waited for,
+        # and the message names the setting's time
+        async def slow(request):
+            await asyncio.sleep(0.6)
+            return web.json_response({"id": "x", "object": "chat.completion", "model": "m", "choices": [
+                {"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", slow)
+        up = TestServer(app)
+        await up.start_server()
+        self.addAsyncCleanup(up.close)
+        with mock.patch.object(proxy_mod, "UPSTREAM_READ_TIMEOUT", 0.2):
+            client = await self.proxy(f"http://127.0.0.1:{up.port}", provider_wait_s=3)
+            r = await client.post("/t/initech/team/a/v1/chat/completions", json=BODY,
+                                  headers={"Authorization": f"Bearer {KEY}"})
+            self.assertEqual(r.status, 200, await r.text())
+            client = await self.proxy(f"http://127.0.0.1:{up.port}", provider_wait_s=0.3)
+            status, msg = await self.ask(client)
+        self.assertEqual(status, 502)
+        self.assertIn("sent nothing for 0.3 seconds", msg)
+
+    def test_provider_wait_words(self):
+        e = proxy_mod.Engine.__new__(proxy_mod.Engine)
+        ctx = mock.Mock(base_url="http://127.0.0.1:11434")
+        for wait, words in ((None, "10 minutes"), (1800, "30 minutes"), (90, "90 seconds"), (150, "150 seconds")):
+            e.cfg = config.Config(provider_wait_s=wait)
+            self.assertIn(f"provider at 127.0.0.1:11434 sent nothing for {words}",
+                          e._unreachable(ctx, asyncio.TimeoutError()))
 
     async def test_connect_timeout_is_not_called_ten_minutes_of_silence(self):
         # a host that drops connection attempts (a firewall): the attempt to this port never completes, so

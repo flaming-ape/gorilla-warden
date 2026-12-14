@@ -29,7 +29,7 @@ Rules (#20e and section 4 "Backups and undo"):
 
 Pure file work, no network, no admin rights: the Linux service (a user service) calls it directly; on Windows the
 service runs as SYSTEM, so the tray program (the signed-in user) does the work. CLI:
-  python -m gw.connect status | connect <agent> [--port N] | disconnect <agent>|--all [--state-dir DIR]
+  python -m gw.connect status | connect <agent> [--port N] | disconnect <agent>|--all [--every-user] [--state-dir DIR]
 """
 import argparse
 import contextlib
@@ -750,12 +750,22 @@ def _yaml_undo(c):
 # ------------------------------------------------------------------ Windows user environment
 class WinRegistry:
     """HKCU\\Environment: the user's permanent environment variables. Programs started after the broadcast see
-    them (Explorer re-reads); already-open terminals keep the old value until restarted."""
+    them (Explorer re-reads); already-open terminals keep the old value until restarted. hive: another user's
+    settings as HKEY_USERS\\<hive> (the uninstaller, for every user of this PC); None: this user's own."""
+
+    def __init__(self, hive: str | None = None):
+        self.hive = hive
+
+    def _key(self, access=None):
+        import winreg
+        root, path = ((winreg.HKEY_CURRENT_USER, "Environment") if self.hive is None else
+                      (winreg.HKEY_USERS, self.hive + "\\Environment"))
+        return winreg.OpenKey(root, path, 0, winreg.KEY_READ if access is None else access)
 
     def get(self, name):
         import winreg
         try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+            with self._key() as k:
                 v, t = winreg.QueryValueEx(k, name)
                 return {"value": v, "type": t}
         except FileNotFoundError:
@@ -763,12 +773,12 @@ class WinRegistry:
 
     def set(self, name, value, typ=None):
         import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE) as k:
+        with self._key(winreg.KEY_SET_VALUE) as k:
             winreg.SetValueEx(k, name, 0, typ if typ is not None else winreg.REG_SZ, value)
 
     def delete(self, name):
         import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE) as k:
+        with self._key(winreg.KEY_SET_VALUE) as k:
             winreg.DeleteValue(k, name)
 
     def broadcast(self):
@@ -1181,16 +1191,173 @@ def disconnect_everywhere(state_dirs) -> list[str]:
             continue
         seen.add(os.path.normcase(os.path.abspath(sd)))
         try:
-            for o in disconnect_all(Env(), sd):
-                label = AGENTS.get(o["agent"], {}).get("label", o["agent"])
-                if o.get("error"):
-                    lines.append(f"{label}: {o['error']}")
-                for r in o.get("results", []):
-                    lines.append(f"Disconnected {label}: {r['what']}: " + {
-                        "restored": "back to how it was", "partly": "our lines removed, yours kept",
-                        "changed": "left as you changed it", "gone": "already removed"}.get(r["result"], r["result"]))
+            lines += _undo_lines(disconnect_all(Env(), sd))
         except Exception as e:          # e.g. an unreadable list: say so, keep uninstalling
             lines.append(f"Couldn't undo the agent connections recorded in {sd}: {e}")
+    return lines
+
+
+def _undo_lines(outs, who: str = "") -> list[str]:
+    lines = []
+    for o in outs:
+        label = who + AGENTS.get(o["agent"], {}).get("label", o["agent"])
+        if o.get("error"):
+            lines.append(f"{label}: {o['error']}")
+        for r in o.get("results", []):
+            lines.append(f"Disconnected {label}: {r['what']}: " + {
+                "restored": "back to how it was", "partly": "our lines removed, yours kept",
+                "changed": "left as you changed it", "gone": "already removed"}.get(r["result"], r["result"]))
+    return lines
+
+
+# ------------------------------------------------------------------ Windows uninstall: every user of this PC
+PROFILE_LIST = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
+
+
+# a person's account: local, Microsoft account or Active Directory (S-1-5-21-…), or Microsoft Entra ID, which
+# Windows calls Azure AD (S-1-12-1-…; the fixer's audit F-001, Dec 8). Not SYSTEM and the service accounts (S-1-5-18/19/20,
+# S-1-5-80-…), whose folders the tray never runs in.
+PERSON_SIDS = ("S-1-5-21-", "S-1-12-1-")
+
+
+def windows_profiles() -> list[tuple[str, str]]:
+    """[(SID, profile folder)] of this PC's people (PERSON_SIDS), each with a real profile folder."""
+    import winreg
+    out = []
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, PROFILE_LIST) as k:
+        i = 0
+        while True:
+            try:
+                sid = winreg.EnumKey(k, i)
+            except OSError:
+                break
+            i += 1
+            if not sid.startswith(PERSON_SIDS):
+                continue
+            try:
+                with winreg.OpenKey(k, sid) as s:
+                    path = os.path.expandvars(winreg.QueryValueEx(s, "ProfileImagePath")[0])
+            except OSError:
+                continue
+            if path and os.path.isdir(path):
+                out.append((sid, path))
+    return out
+
+
+@contextlib.contextmanager
+def windows_user_hive(sid: str, profile: str, run=None):
+    """That user's registry settings, for their HKCU\\Environment changes: already open under HKEY_USERS\\<SID>
+    while they're signed in; otherwise their NTUSER.DAT is opened under HKEY_USERS for the uninstaller (reg.exe,
+    administrator rights) and closed again after. Yields a WinRegistry for it."""
+    import winreg
+    try:
+        winreg.OpenKey(winreg.HKEY_USERS, sid).Close()
+        yield WinRegistry(sid)
+        return
+    except FileNotFoundError:
+        pass
+    import gc
+    import subprocess
+    run = run or (lambda args: subprocess.run(args, capture_output=True, text=True, check=False,
+                                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
+    reg = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "reg.exe")
+    name = "GorillaWarden-" + sid
+    r = run([reg, "load", "HKU\\" + name, os.path.join(profile, "NTUSER.DAT")])
+    if r.returncode:
+        raise ConnectError("their Windows settings couldn't be opened: " +
+                           ((r.stderr or r.stdout or "").strip()[:200] or "reg load failed"))
+    try:
+        yield WinRegistry(name)
+    finally:
+        for _ in range(5):          # a handle still open keeps the file in use: let it go, then retry
+            gc.collect()
+            if run([reg, "unload", "HKU\\" + name]).returncode == 0:
+                break
+            time.sleep(0.5)
+
+
+def disconnect_every_user(users=None, hive=windows_user_hive, skip_dirs=()) -> list[str]:
+    """Windows uninstall: every user of this PC whose tray connected programs (their list in
+    <profile>\\AppData\\Roaming\\GorillaWarden) gets them sent straight to their providers again, as macOS and Linux
+    already do. The uninstaller runs as one administrator, so another user's files are changed from here and their
+    environment variables through their own registry settings (hive). users: [(SID, profile folder)], None: this
+    PC's. Never raises: uninstall goes on regardless."""
+    lines = []
+    skip = {os.path.normcase(os.path.abspath(d)) for d in skip_dirs if d}
+    try:
+        users = windows_profiles() if users is None else users
+    except OSError as e:
+        return [f"Couldn't list this PC's users to disconnect their agents: {e}"]
+    for sid, profile in users:
+        who = os.path.basename(profile.rstrip("\\/")) or sid
+        sd = os.path.join(profile, "AppData", "Roaming", "GorillaWarden")
+        if os.path.normcase(os.path.abspath(sd)) in skip or not os.path.isfile(os.path.join(sd, "connected.json")):
+            continue
+        try:
+            if not load_state(sd)["agents"]:
+                continue
+            with hive(sid, profile) as reg:
+                outs = disconnect_all(Env(home=profile, environ={}, plat="windows", registry=reg), sd)
+            lines += _undo_lines(outs, f"{who}: ")
+        except Exception as e:
+            lines.append(f"{who}: couldn't undo every connection ({e}). Their programs' settings files can be put "
+                         "back by hand from the copies in " + os.path.join(sd, "backups"))
+    return lines
+
+
+
+def _reparse(path: str) -> bool:
+    """A link or a junction (a folder that points somewhere else)."""
+    try:
+        return os.path.islink(path) or bool(getattr(os.path, "isjunction", lambda _p: False)(path))
+    except OSError:
+        return True
+
+
+def remove_user_folders(users=None, own: str | None = None, rmtree=None) -> list[str]:
+    """Windows uninstall with "Also delete my keys, limits and history" (1.1, initech, Nov 29: nothing left behind), after
+    every connection was undone and every tray stopped: each user's own small folder (<profile>\\AppData\\Roaming\\
+    GorillaWarden: the tray's log, its list of connected programs, backups of their programs' settings files) and
+    own, the administrator's. Kept, and said, while its list still has a program on it: a connection couldn't be
+    undone, so the backups are the way back. Never through a link or junction (the uninstaller runs as administrator
+    and these folders are the user's own): refused, and said. users: [(SID, profile folder)], None: this PC's. Never
+    raises."""
+    import shutil
+    rmtree = rmtree or shutil.rmtree
+    lines, seen = [], set()
+    try:
+        users = windows_profiles() if users is None else users
+    except OSError as e:
+        users = []
+        lines.append(f"Couldn't list this PC's users to delete their Gorilla Warden folders: {e}")
+    todo = [("", [own])] if own else []      # first: the administrator's own (its %APPDATA% may be elsewhere)
+    for sid, profile in users:
+        roaming = os.path.join(profile, "AppData", "Roaming")
+        todo.append((os.path.basename(profile.rstrip("\\/")) or sid,
+                     [os.path.join(profile, "AppData"), roaming, os.path.join(roaming, "GorillaWarden")]))
+    for who, steps in todo:
+        sd = steps[-1]
+        key = os.path.normcase(os.path.abspath(sd))
+        if key in seen or not os.path.lexists(sd):
+            continue
+        seen.add(key)
+        tag = f"{who}: " if who else ""
+        if any(_reparse(s) for s in steps) or not os.path.isdir(sd):
+            lines.append(f"{tag}not deleted: {sd} isn't a plain folder (it points somewhere else). Delete it by hand "
+                         "if it's yours.")
+            continue
+        try:
+            left = load_state(sd)["agents"]
+        except Exception:       # an unreadable list: the backups may be the only way back
+            left = {"?": None}
+        if left:
+            lines.append(f"{tag}kept {sd}: it has the backups of the connections that couldn't be undone.")
+            continue
+        try:
+            rmtree(sd)
+            lines.append(f"{tag}deleted {sd}.")
+        except OSError as e:
+            lines.append(f"{tag}couldn't delete {sd} ({e.strerror or e}); delete it by hand.")
     return lines
 
 
@@ -1199,6 +1366,11 @@ def main(argv=None):
     ap.add_argument("action", choices=("status", "connect", "disconnect"))
     ap.add_argument("agent", nargs="?", choices=tuple(AGENTS))
     ap.add_argument("--all", action="store_true", help="disconnect everything (used by the uninstaller)")
+    ap.add_argument("--every-user", action="store_true",
+                    help="with --all, Windows: every user of this PC too (the uninstaller, as administrator)")
+    ap.add_argument("--remove-folders", action="store_true",
+                    help="with --all --every-user, Windows: then delete each user's own Gorilla Warden folder (the "
+                         "uninstaller deleting everything, after the trays have stopped)")
     ap.add_argument("--port", type=int, default=8790)
     ap.add_argument("--state-dir", help="where the backups and the list of connections are kept")
     a = ap.parse_args(argv)
@@ -1209,6 +1381,12 @@ def main(argv=None):
         from .service import installed_data_dir
         for line in disconnect_everywhere([installed_data_dir(), data_dir()]):
             print(line)
+        if a.every_user and os.name == "nt":
+            for line in disconnect_every_user(skip_dirs=[data_dir()]):
+                print(line)
+            if a.remove_folders:
+                for line in remove_user_folders(own=data_dir()):
+                    print(line)
         return 0
     if not a.state_dir:
         from .app import data_dir

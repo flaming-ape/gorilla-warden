@@ -51,6 +51,7 @@ port = 8780
 [upstreams]            # where agents without a connection are sent
 anthropic = "https://api.anthropic.com"
 openai = "https://api.openai.com"
+google = "https://generativelanguage.googleapis.com"
 allow_nonlocal = true
 
 [rules]                # lossless bloat trimming + loop stop (the on/off switch is in the UI)
@@ -139,7 +140,11 @@ async def serve(cfg, open_browser: bool):
         # the role processes (aiohttp's own 60 s outlasts every service manager's stop)
         runner = web.AppRunner(app, access_log=None, keepalive_timeout=75, shutdown_timeout=FINISH_S)
         await runner.setup()
-        await web.TCPSite(runner, host, port).start()
+        if app is proxy_app and host == "127.0.0.1" and httpserver.holds_v6_loopback():
+            for sock in httpserver.listen_sockets(host, port):     # [::1] too (httpserver.holds_v6_loopback)
+                await web.SockSite(runner, sock).start()
+        else:
+            await web.TCPSite(runner, host, port).start()
         runners.append(runner)
     ui_url = config_mod.local_url(cfg.ui_host, cfg.ui_port)
     print(f"Gorilla Warden is running.\n  Dashboard: {ui_url}\n"
@@ -338,6 +343,11 @@ def run_proxy(cfg, reuse_port: bool):
     app = heartbeat(stop_on_pipe_close(stop_once(make_app(cfg))))
     if socks:
         httpserver.run_app_on(app, socks, shutdown_timeout=FINISH_S)
+    elif cfg.host == "127.0.0.1" and httpserver.holds_v6_loopback():
+        # one proxy (--workers 1), or each of Linux's "reuseport" proxies: [::1] too, as the shared port does
+        # (httpserver.holds_v6_loopback)
+        web.run_app(app, sock=httpserver.listen_sockets(cfg.host, cfg.port, reuse_port=reuse_port), print=None,
+                    access_log=None, shutdown_timeout=FINISH_S)
     else:
         web.run_app(app, host=cfg.host, port=cfg.port, reuse_port=reuse_port, print=None, access_log=None,
                     shutdown_timeout=FINISH_S)

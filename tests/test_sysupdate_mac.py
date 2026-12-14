@@ -23,6 +23,41 @@ def put_app(app, ver, extra="old"):
         f.write(extra)
 
 
+class _Ran:
+    def __init__(self, returncode, stdout, stderr=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+# `pkgutil --check-signature` as macOS prints it (the layout of Apple's tool; the Team ID in brackets at the end of
+# the first certificate's name)
+SIGNED_OURS = """Package "gorilla-warden-0.6.5.pkg":
+   Status: signed by a developer certificate issued by Apple for distribution
+   Notarization: trusted by the Apple notary service
+   Signed with a trusted timestamp on: 2026-12-10 18:30:00 +0000
+   Certificate Chain:
+    1. Developer ID Installer: Flaming Ape LLC (3M7SZDD3AJ)
+       Expires: 2031-12-01 00:00:00 +0000
+       SHA256 Fingerprint:
+           AA BB CC
+       ------------------------------------------------------------------------
+    2. Developer ID Certification Authority
+       Expires: 2031-09-17 00:00:00 +0000
+       ------------------------------------------------------------------------
+    3. Apple Root CA
+       Expires: 2035-02-09 21:40:36 +0000
+"""
+SIGNED_OTHER = SIGNED_OURS.replace("Flaming Ape LLC (3M7SZDD3AJ)", "Someone Else Inc (ABCDE12345)")
+UNSIGNED = """Package "gorilla-warden-0.6.5.pkg":
+   Status: no signature
+"""
+SELF_SIGNED = """Package "gorilla-warden-0.6.5.pkg":
+   Status: signed by untrusted certificate
+   Certificate Chain:
+    1. Developer ID Installer: Flaming Ape LLC (3M7SZDD3AJ)
+"""
+APP_CERT = SIGNED_OURS.replace("Developer ID Installer:", "Developer ID Application:")
+
+
 @unittest.skipIf(os.name == "nt", "the macOS system install")
 class _Base(unittest.TestCase):
     def setUp(self):
@@ -63,12 +98,12 @@ class InstalledVersion(_Base):
         self.assertIsNotNone(cmd)
 
 
-class PrepareMac(_Base):
+class _PrepareBase(_Base):
     def listing(self, ver="0.6.5", os_name="macos", expires=None, sha=None):
         return {"expires": expires or 4e9, "versions": [{"version": ver, "downloads": [
             {"os": os_name, "url": "https://example.invalid/x.pkg", "sha256": sha or "ab" * 32}]}]}
 
-    def prepare(self, ver="0.6.5", listing=None, machine="arm64", download=None):
+    def prepare(self, ver="0.6.5", listing=None, machine="arm64", download=None, pkgutil=None):
         got = {}
 
         async def fetch(url):
@@ -82,10 +117,13 @@ class PrepareMac(_Base):
         orig = sysupdate.updatecheck.verify
         sysupdate.updatecheck.verify = lambda raw, keys=None: listing or self.listing()
         self.addCleanup(setattr, sysupdate.updatecheck, "verify", orig)
+        run = pkgutil or (lambda cmd: _Ran(0, SIGNED_OURS))
         pkg = asyncio.run(sysupdate.prepare_mac(ver, self.app, self.state, fetch_list=fetch, download=download or dl,
-                                                machine=lambda: machine, euid=self.euid))
+                                                machine=lambda: machine, euid=self.euid, run=run))
         return pkg, got
 
+
+class PrepareMac(_PrepareBase):
     def test_downloads_the_macos_pkg_from_the_built_in_list_into_a_private_folder(self):
         pkg, got = self.prepare()
         self.assertEqual(got["url"], sysupdate.updatecheck.MANIFEST_URL)
@@ -114,6 +152,82 @@ class PrepareMac(_Base):
             self.prepare(download=bad)
         self.assertIn("SHA-256", str(cm.exception))
         self.assertEqual(os.listdir(self.state), [])
+
+
+class PkgSignedByUs(_PrepareBase):
+    """1.1 list #3 (initech, Nov 25; Mac signing plan Nov 18: "Update now will also check that the installer's Team ID
+    is Flaming Ape LLC's before installing"): after the download matched the signed list, macOS's own pkgutil must
+    say the .pkg is signed by an Apple-issued Developer ID Installer certificate with our Team ID, or nothing is
+    installed and the download goes."""
+
+    def test_our_team_id_is_built_in(self):
+        """A proof build that installs a test-signed .pkg changes MAC_TEAM_ID on a branch that is never merged; this
+        fails there, so the gate stops it (as test_updatecheck does for the keys and the list address)."""
+        self.assertEqual(sysupdate.MAC_TEAM_ID, "3M7SZDD3AJ")
+        with open(sysupdate.__file__, encoding="utf-8") as f:
+            src = f.read()
+        self.assertNotIn("PROOF BUILD", src)
+        self.assertNotIn("TEST BUILD", src)
+
+    def test_our_signed_pkg_is_accepted_with_apples_own_tool(self):
+        cmds = []
+
+        def run(cmd):
+            cmds.append(cmd)
+            return _Ran(0, SIGNED_OURS)
+        pkg, _ = self.prepare(pkgutil=run)
+        self.assertTrue(os.path.isfile(pkg))
+        self.assertEqual(cmds, [["/usr/sbin/pkgutil", "--check-signature", pkg]])
+
+    def test_anything_else_is_refused_and_the_download_goes(self):
+        for name, ran, words in (
+                ("unsigned", _Ran(1, UNSIGNED), "isn't signed by Flaming Ape LLC"),
+                ("another company", _Ran(0, SIGNED_OTHER), "ABCDE12345"),
+                ("not trusted by Apple", _Ran(0, SELF_SIGNED), "untrusted"),
+                ("an app certificate, not an installer one", _Ran(0, APP_CERT), "isn't signed by Flaming Ape LLC"),
+                ("pkgutil failed", _Ran(1, SIGNED_OURS), "isn't signed by Flaming Ape LLC"),
+                ("nothing printed", _Ran(0, ""), "isn't signed by Flaming Ape LLC"),
+                ("our name, another Team ID", _Ran(0, SIGNED_OURS.replace("3M7SZDD3AJ", "L349U3XFYX")),
+                 "L349U3XFYX")):
+            with self.subTest(name):
+                with self.assertRaises(UpdateError) as cm:
+                    self.prepare(pkgutil=lambda cmd, r=ran: r)
+                self.assertIn("othing changed", str(cm.exception))
+                self.assertIn(words, str(cm.exception))
+                self.assertEqual(os.listdir(self.state), [])
+
+    def test_the_refusal_reads_as_initech_approved_it(self):
+        """1.1 review item 7 (initech, Dec 7): the dashboard's line, word for word, Advanced part after it."""
+        with self.assertRaises(UpdateError) as cm:
+            self.prepare(pkgutil=lambda cmd: _Ran(1, UNSIGNED))
+        line = updater.message({"to": "0.8.0", "outcome": "not_started", "reason": str(cm.exception)})
+        self.assertTrue(line.startswith(
+            "The update to 0.8.0 wasn't installed, because its installer isn't signed by Flaming Ape LLC, the maker "
+            "of Gorilla Warden. Nothing changed. Try again later. If it keeps happening, use Report a bug.\nAdvanced: "
+            "pkgutil --check-signature"), line)
+
+    def test_no_pkgutil_is_a_refusal_too(self):
+        def run(cmd):
+            raise FileNotFoundError(cmd[0])
+        with self.assertRaises(UpdateError) as cm:
+            self.prepare(pkgutil=run)
+        self.assertIn("couldn't check who signed", str(cm.exception))
+        self.assertEqual(os.listdir(self.state), [])
+
+    def test_only_the_first_certificate_counts(self):
+        """The Team ID must be the signer's (certificate 1), not one further down the chain."""
+        text = SIGNED_OTHER.replace("    3. Apple Root CA", "    3. Developer ID Installer: Flaming Ape LLC (3M7SZDD3AJ)")
+        with self.assertRaises(UpdateError):
+            self.prepare(pkgutil=lambda cmd: _Ran(0, text))
+
+    def test_the_refusal_is_in_plain_words_with_details_on_the_advanced_line(self):
+        with self.assertRaises(UpdateError) as cm:
+            self.prepare(pkgutil=lambda cmd: _Ran(0, SIGNED_OTHER))
+        first, _, advanced = str(cm.exception).partition("\nAdvanced: ")
+        self.assertNotIn("pkgutil", first)
+        self.assertNotIn("Team ID", first)
+        self.assertIn("Team ID ABCDE12345", advanced)
+        self.assertIn("3M7SZDD3AJ", advanced)
 
 
 class SwitchMac(_Base):

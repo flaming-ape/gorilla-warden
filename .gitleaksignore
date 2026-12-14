@@ -19,3 +19,5 @@ b42c17075ec012b5378d280e708b3db6a1676ad9:tests/test_bugreport.py:generic-api-key
 # made-up agent token "gw-signedcheck-notatoken" in the Mac signed-installer check: it proves the proxy answers 401 to an unknown token; not a key (gitleaks curl-auth-header)
 5685923c50fe311d8e98a3bd08b11e588689420f:tools/mac_signed_install_check.sh:curl-auth-header:58
 tools/mac_signed_install_check.sh:curl-auth-header:58
+# the same RFC 6455 sample nonce in the ChatGPT sign-in WebSocket test (builder/subscriptions-on-master, Dec 4), not a key; the line now carries gitleaks:allow
+e875f21070aebd3b809c9315f6969971f18ecf2a:tests/test_chatgpt_signin.py:generic-api-key:166

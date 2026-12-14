@@ -23,10 +23,10 @@ LIMITS = ("max_tokens_per_hour", "max_tokens_per_day", "max_usd_per_hour", "max_
 UNPRICED_RANK = {"refuse": 0, "standin": 1, "allow": 2}
 
 # plain words for the dashboard (the initech's standing order: no codes on the main line)
-ASK = "This change loosens protection. Type your dashboard password to confirm."
+ASK = "To make this change, type your dashboard password."
 WRONG = "That password is wrong, so nothing was changed. Type your dashboard password to confirm."
-NOTE = ("Changes that loosen protection ask for your dashboard password again. "
-        "This stops an agent from raising its own limits.")
+NOTE = ("Some changes, like raising a limit or adding a key, ask for your dashboard password. "
+        "This way an agent on this computer can't change them on its own.")
 
 NAMES = {"max_tokens_per_hour": "tokens per hour", "max_tokens_per_day": "tokens per day",
          "max_usd_per_hour": "dollars per hour", "max_usd_per_day": "dollars per day",
@@ -132,7 +132,7 @@ def _text(change: list, tail_one: str, tail_more: str) -> str:
 
 
 def ask(change: list) -> str:
-    return _text(change, ASK, ASK.replace("This change loosens", "These changes loosen"))
+    return _text(change, ASK, ASK.replace("this change", "these changes"))
 
 
 def wrong(change: list) -> str:

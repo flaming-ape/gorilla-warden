@@ -1366,6 +1366,8 @@ class UI:
             "warden": warden.info(self.db), "updates": self._updates(), "alerts": self._alerts(), "support": self._support(),
             "version": updatecheck.current_version(),   # shown under the name (initech, Nov 19)
             "report_offer": self._report_offer(), "limits": self._limits(),
+            # Windows set to approve administrator rights without asking: shown once (audit 2 item 10, gw/uaccaution.py)
+            "uac_caution": self._uac_caution(),
             # which store holds the master key (env | os | file): the installers' CI smoke checks it per OS
             "key_store": {"kind": getattr(self.reg.vault, "store", ""), "where": getattr(self.reg.vault, "where", ""),
                           "label": self.reg.vault.label() if hasattr(self.reg.vault, "label") else ""}})
@@ -1719,6 +1721,19 @@ class UI:
         from . import bugreport
         bugreport.dismiss(self.reg, self._ddir())
         return web.json_response({"report_offer": self._report_offer()})
+
+    def _uac_caution(self) -> dict | None:
+        from . import uaccaution
+        try:
+            return uaccaution.caution(self.reg)
+        except Exception:       # never in the way of the dashboard
+            return None
+
+    async def uac_caution_seen(self, request):
+        """The user said "Got it" to the Windows administrator-prompt caution: not shown again for that setting."""
+        from . import uaccaution
+        uaccaution.seen(self.reg)
+        return web.json_response({"uac_caution": self._uac_caution()})
 
     async def set_subscriptions(self, request):
         d = await request.json()
@@ -2098,8 +2113,13 @@ class UI:
             return web.json_response({"error": "not a system install"}, status=404)
         if (request.content_length or 0) > self.SYS_REPORT_MAX:
             return web.json_response({"error": "too large"}, status=413)
+        raw = b""       # read() gives only what has arrived so far, not the whole body: read to the end (Dec 6)
+        while chunk := await request.content.read(16 * 1024):
+            raw += chunk
+            if len(raw) > self.SYS_REPORT_MAX:
+                return web.json_response({"error": "too large"}, status=413)
         try:
-            d = json.loads((await request.content.read(self.SYS_REPORT_MAX + 1))[:self.SYS_REPORT_MAX + 1])
+            d = json.loads(raw)
         except ValueError:
             return web.json_response({"error": "not JSON"}, status=400)
         if not isinstance(d, dict) or not isinstance(d.get("programs"), dict) or not isinstance(d.get("agents", {}), dict):
@@ -3250,6 +3270,7 @@ def make_ui_app(cfg: config_mod.Config, registry: Registry, hub=None) -> web.App
     r.add_post("/api/update-later", ui.update_later)
     r.add_post("/api/report", ui.problem_report)
     r.add_post("/api/report/offer-seen", ui.report_offer_seen)
+    r.add_post("/api/uac-caution/seen", ui.uac_caution_seen)
     r.add_get("/api/alerts", ui.get_alerts)
     r.add_post("/api/alerts", ui.set_alerts)
     r.add_post("/api/alerts/email", ui.set_alert_email)

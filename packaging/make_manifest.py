@@ -191,6 +191,40 @@ def attach(body: bytes, sig_text: str, keys: dict | None = None, now: float | No
     return raw
 
 
+def branch_check(new: bytes, current: bytes | None, published: set, keys: dict | None = None,
+                 now: float | None = None) -> dict:
+    """publish -> branch (1.1 #11, docs/design-update-file-address.md): may this manifest.json go on the public
+    repo's update-file branch, which 1.1+ installs read first? The same checks as attach, plus two the branch
+    needs because nothing on it is a draft: not older than the branch's file (installs holding that one would
+    refuse it), and every version it lists is a published release (else installs are offered downloads that
+    are still a draft, which they can't fetch). current: the branch's manifest.json now (None: the branch is new
+    or empty). published: tags of published releases ("v0.7.0"). Returns the checked contents; raises
+    ManifestError (a ValueError) with the reason in plain words."""
+    from gw import updatecheck
+    keys = updatecheck.RELEASE_KEYS if keys is None else keys
+    p = updatecheck.verify(new, keys)
+    now = time.time() if now is None else now
+    if p["expires"] < now:
+        raise updatecheck.ManifestError("the update file has expired: make a new payload (resign)")
+    if p["issued"] > now + updatecheck.SKEW_S:
+        raise updatecheck.ManifestError("the update file is dated in the future; check this computer's clock")
+    if current is not None:
+        try:
+            old = updatecheck.verify(current, keys)
+        except updatecheck.ManifestError:
+            old = None     # a branch file no install accepts can't hold one back; replacing it is the fix
+        if old is not None and p["issued"] < old["issued"]:
+            raise updatecheck.ManifestError(
+                "this file is older than the one on the update-file branch, so installs would refuse it: "
+                "run publish -> resign (it starts from the branch's file), sign it, then branch")
+    drafts = [v["version"] for v in p["versions"] if f"v{v['version']}" not in published]
+    if drafts:
+        raise updatecheck.ManifestError(
+            f"version {', '.join(drafts)} isn't a published release yet: press Publish on its draft first "
+            "(installs would be offered downloads they can't fetch)")
+    return p
+
+
 def build_payload(version: str, downloads: list, notes: str = "", urgent: bool = False, rollout: float = 100,
                   expires_days: float = EXPIRES_DAYS, now: float | None = None, fixed=()) -> dict:
     """fixed: support ticket IDs this release fixes ("cs-1001"); listed in the notes as "Fixed: cs-1001, ..." so
@@ -306,6 +340,26 @@ def _attach_cmd(a) -> int:
     return 0
 
 
+def _branch_check_cmd(a) -> int:
+    from gw import updatecheck
+    with open(a.new, "rb") as f:
+        new = f.read()
+    current = None
+    if a.current and os.path.exists(a.current):
+        with open(a.current, "rb") as f:
+            current = f.read()
+    with open(a.published_tags, encoding="utf-8") as f:
+        published = {t.strip() for t in f if t.strip()}
+    try:
+        p = branch_check(new, current, published)
+    except updatecheck.ManifestError as e:
+        raise SystemExit(f"not for the branch: {e}") from None
+    print(f"{a.new}: signed by {json.loads(new)['key']}, checked as every install checks it; "
+          f"{'replaces the branch file' if current else 'first file on the branch'}")
+    describe(p, a.new)
+    return 0
+
+
 def _sha256(path: str) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -418,6 +472,10 @@ def main(argv=None):
     ms.add_argument("--unsigned", required=True, help="the release run's unsigned .pkg")
     ms.add_argument("--signed", required=True, help="The initech's signed .pkg (same file name)")
     ms.add_argument("--out-dir", required=True)
+    bc = sub.add_parser("branch-check", help="publish -> branch: may this manifest.json go on the update-file branch?")
+    bc.add_argument("--new", required=True, help="the signed manifest.json to put on the branch")
+    bc.add_argument("--current", help="the branch's manifest.json now (missing or not given: the branch is new)")
+    bc.add_argument("--published-tags", required=True, help="file: one published release tag per line (v0.7.0)")
     cs = sub.add_parser("checksig", help="does <file>.sig sign <file> with a built-in release key?")
     cs.add_argument("file")
     cs.add_argument("sig")
@@ -428,6 +486,8 @@ def main(argv=None):
         return _attach_cmd(a)
     if a.cmd == "mac-swap":
         return _mac_swap_cmd(a)
+    if a.cmd == "branch-check":
+        return _branch_check_cmd(a)
     if a.cmd == "checksig":
         with open(a.file, "rb") as f:
             data = f.read()

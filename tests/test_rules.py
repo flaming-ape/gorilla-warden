@@ -563,6 +563,34 @@ class LegacyFormatsAndCountdownsTest(unittest.TestCase):
         self.assertEqual(rules._steady("Wall time: 0.0000 seconds"), rules._steady("Wall time: 1.5 seconds"))
         self.assertEqual(rules._steady("Chunk ID: 4f2a9c\r\nok"), rules._steady("Chunk ID: 0b1e77\r\nok"))  # CRLF (review)
 
+    def test_codex_code_mode_results_repeat(self):
+        # Codex 0.165's code mode: one JavaScript "exec" tool (a custom tool call); each result is headed
+        # "Wall time 0.1 seconds" (no colon) and, when the script prints exec_command's whole answer, carries a random
+        # chunk id and the run time. Shape as Codex sent it (smoke-test rehearsal, Dec 10: 1,434 checks, never stopped).
+        from gw import providers
+
+        def out(i):
+            return [{"type": "input_text", "text": f"Script completed\nWall time 0.{1 + i % 2} seconds\nOutput:\n"},
+                    {"type": "input_text", "text": json.dumps({"chunk_id": f"{(0x19c8be * (i + 3)) % 0xffffff:06x}",
+                                                               "wall_time_seconds": 5.229e-06 * (i + 1),
+                                                               "exit_code": 0, "original_token_count": 2,
+                                                               "output": "waiting\n"}, separators=(",", ":"))}]
+
+        def body(n, outputs=out):
+            inp = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "wait for ready"}]}]
+            for i in range(n):
+                inp.append({"type": "custom_tool_call", "call_id": f"call_{i}", "name": "exec",
+                            "input": 'text(await tools.exec_command({cmd: "cat status.txt"}));'})
+                inp.append({"type": "custom_tool_call_output", "call_id": f"call_{i}", "output": outputs(i)})
+            a = providers.get("openai-responses")
+            return rules.loop_detected(a.chat_view({"model": "gpt-6-luna", "input": inp}), a.rules_fmt, 6)
+        self.assertIn("same exec call", body(6))
+        self.assertIsNone(body(5))
+        # a real change still counts: the file's content moves on each check
+        self.assertIsNone(body(8, lambda i: [{"type": "input_text", "text": "Script completed\nWall time 0.1 seconds"
+                                                                             f"\nOutput:\nstep {i}\n"}]))
+        self.assertNotEqual(rules._steady('{"exit_code":0,"output":"a"}'), rules._steady('{"exit_code":1,"output":"a"}'))
+
     def test_hermes_loop_notes_dont_hide_a_loop(self):
         # Hermes appends its own loop warnings to a tool result, with a count that goes up each call: the crew's
         # local-model task called the same failing tool 40 times in 20 minutes and was never stopped (Oct 14).

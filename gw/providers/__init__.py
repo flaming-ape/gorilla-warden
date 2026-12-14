@@ -22,6 +22,11 @@ from .google import GoogleAdapter
 ADAPTERS: dict[str, Adapter] = {a.fmt: a for a in (AnthropicAdapter(), OpenAICompatAdapter(), OpenAIResponsesAdapter(),
                                                  OpenAIResponsesCompactAdapter(), GoogleAdapter())}
 UPSTREAMS = list(dict.fromkeys(a.upstream_key for a in ADAPTERS.values()))   # [upstreams] keys
+# the real provider address per [upstreams] key, as the shipped settings file names them (gw/app.py DEFAULT_CONFIG);
+# used for settings files written before the google line was shipped (gw/config.py, 1.1 #22)
+SHIPPED_UPSTREAMS = {"anthropic": "https://api.anthropic.com", "openai": "https://api.openai.com",
+                     "google": "https://generativelanguage.googleapis.com"}
+LATE_UPSTREAMS = ("google",)     # keys the shipped settings file got later: older files lack them (1.1 #22)
 
 
 def get(fmt: str) -> Adapter:
@@ -280,4 +285,4 @@ def neutral_limits(headers: dict) -> dict:
     return out
 
 
-__all__ = ["ADAPTERS", "UPSTREAMS", "AUTH_HEADERS", "chatgpt_signin", "google_account_token", "RETURN_HEADER_PREFIXES", "client_credential", "raw_credential", "strip_query_credentials", "Adapter", "LIMIT_KEYS", "RESPONSE_MARKER", "detect", "get", "is_batch", "neutral_limits", "upstream_url"]
+__all__ = ["ADAPTERS", "UPSTREAMS", "SHIPPED_UPSTREAMS", "LATE_UPSTREAMS", "AUTH_HEADERS", "chatgpt_signin", "google_account_token", "RETURN_HEADER_PREFIXES", "client_credential", "raw_credential", "strip_query_credentials", "Adapter", "LIMIT_KEYS", "RESPONSE_MARKER", "detect", "get", "is_batch", "neutral_limits", "upstream_url"]

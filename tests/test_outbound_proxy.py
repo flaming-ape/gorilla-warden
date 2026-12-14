@@ -206,10 +206,10 @@ class ConnTestAndDailyCheckTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["advanced"], "the outbound proxy answered HTTP 407")
 
     async def test_daily_check_goes_through_the_proxy(self):
-        async with aiohttp.ClientSession() as s:
-            with self.assertRaises(aiohttp.ClientHttpProxyError):
-                await updatecheck.fetch(s, updatecheck.MANIFEST_URL, proxy=self.web_proxy.url)
-        self.assertEqual(self.web_proxy.lines, ["CONNECT github.com:443 HTTP/1.1"])
+        with self.assertRaises(aiohttp.ClientHttpProxyError):     # both built-in addresses, each through it
+            await updatecheck.fetch_list(proxy=self.web_proxy.url)
+        self.assertEqual(self.web_proxy.lines, ["CONNECT raw.githubusercontent.com:443 HTTP/1.1",
+                                                "CONNECT github.com:443 HTTP/1.1"])
 
     async def test_update_download_goes_through_the_proxy(self):
         path = os.path.join(tempfile.mkdtemp(), "update.zip")

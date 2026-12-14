@@ -355,3 +355,86 @@ class BuiltInKeysTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BranchCheckTest(unittest.TestCase):
+    """publish -> branch (1.1 #11): what may go on the update-file branch that 1.1+ installs read first."""
+    NOW = 1_800_000_000
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        keyfile = os.path.join(self.d, "test.key")
+        self.pub = mm.genkey(keyfile)
+        with open(keyfile) as f:
+            self.key = mm._private(f.read())
+        keys = mock.patch.dict(updatecheck.RELEASE_KEYS, {"gw-1": self.pub}, clear=True)
+        keys.start()
+        self.addCleanup(keys.stop)
+        self.dl = {"os": "linux-x86_64", "url": "https://example.invalid/a.tar.gz", "sha256": "ab" * 32}
+
+    def made(self, version="9.0.0", at=NOW, rollout=10):
+        return mm.build(self.key, "gw-1", version, [self.dl], notes="N.", rollout=rollout, now=at)
+
+    @staticmethod
+    def changed(raw):
+        import base64
+        import json
+        env = json.loads(raw)
+        body = base64.b64decode(env["payload"]).replace(b'"rollout":10', b'"rollout":100')
+        assert b"\"rollout\":100" in body
+        env["payload"] = base64.b64encode(body).decode("ascii")
+        return json.dumps(env).encode()
+
+    def test_accepts(self):
+        cur = self.made(at=self.NOW)
+        p = mm.branch_check(self.made(at=self.NOW + 60), cur, {"v9.0.0"}, now=self.NOW + 120)
+        self.assertEqual(p["versions"][0]["version"], "9.0.0")
+        mm.branch_check(cur, None, {"v9.0.0"}, now=self.NOW + 60)            # an empty branch
+        mm.branch_check(cur, cur, {"v9.0.0"}, now=self.NOW + 60)             # the same file again (a re-run)
+        mm.branch_check(cur, b"not json", {"v9.0.0"}, now=self.NOW + 60)     # a broken branch file is replaced
+        # a halt: the resigned file (rollout 0) of a published release
+        halt = mm.resign(self.key, "gw-1", cur, rollout=0, now=self.NOW + 600)
+        p = mm.branch_check(halt, cur, {"v9.0.0"}, now=self.NOW + 660)
+        self.assertEqual(p["versions"][0]["rollout"], 0)
+
+    def test_refusals(self):
+        cur = self.made(at=self.NOW + 600)
+        other = os.path.join(self.d, "other.key")
+        mm.genkey(other)
+        with open(other) as f:
+            okey = mm._private(f.read())
+        good = self.made(at=self.NOW + 900)
+        cases = {
+            "older than the branch's file": (self.made(at=self.NOW), cur, {"v9.0.0"}, "older than"),
+            "a draft": (good, cur, {"v8.0.0"}, "isn't a published release"),
+            "no releases published": (good, None, set(), "isn't a published release"),
+            "tag without v": (good, cur, {"9.0.0"}, "isn't a published release"),
+            "another key": (mm.build(okey, "gw-1", "9.0.0", [self.dl], now=self.NOW + 900), cur, {"v9.0.0"},
+                            "signature"),
+            "changed after signing": (self.changed(good), cur, {"v9.0.0"}, "signature"),
+            "expired": (self.made(at=self.NOW - 40 * 86400), None, {"v9.0.0"}, "expired"),
+            "dated ahead": (self.made(at=self.NOW + 3 * 86400), None, {"v9.0.0"}, "future"),
+        }
+        for why, (new, current, published, words) in cases.items():
+            with self.assertRaises(updatecheck.ManifestError, msg=why) as cm:
+                mm.branch_check(new, current, published, now=self.NOW + 960)
+            self.assertIn(words, str(cm.exception), why)
+
+    def test_command(self):
+        import contextlib
+        import io
+        new, cur, tags = (os.path.join(self.d, n) for n in ("new.json", "branch.json", "tags.txt"))
+        open(new, "wb").write(self.made(at=mm.time.time() - 60))
+        open(tags, "w").write("v8.0.0\nv9.0.0\n")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(mm.main(["branch-check", "--new", new, "--current", cur, "--published-tags", tags]), 0)
+        self.assertIn("first file on the branch", buf.getvalue())           # --current not there yet: new branch
+        open(cur, "wb").write(self.made(at=mm.time.time() - 30))
+        with self.assertRaises(SystemExit) as cm:
+            mm.main(["branch-check", "--new", new, "--current", cur, "--published-tags", tags])
+        self.assertIn("not for the branch: this file is older", str(cm.exception))
+        open(tags, "w").write("v8.0.0\n")
+        with self.assertRaises(SystemExit) as cm:
+            mm.main(["branch-check", "--new", new, "--published-tags", tags])
+        self.assertIn("press Publish", str(cm.exception))

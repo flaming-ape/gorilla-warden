@@ -190,9 +190,11 @@ def _since_human(body: dict) -> dict:
 # seconds after a build's verdict ("BUILD FAILED in 2s", "Done in 12s").
 _UNIT = r"\s?(?:ms|s|secs?|seconds?|[uµn]s)\b"
 # Codex CLI (0.160) heads every exec_command result with "Chunk ID: <random hex>" and "Wall time: 0.0012 seconds":
-# without blanking both, a Codex agent running the same failing command forever was never seen as repeating
+# without blanking both, a Codex agent running the same failing command forever was never seen as repeating.
+# Codex 0.165's code mode (one JavaScript "exec" tool) heads each result "Script completed\nWall time 0.1 seconds"
+# (no colon; 0.1 or 0.2 for the same command), see _PER_CALL for the rest of its shape
 _VOLATILE = re.compile(
-    r"(?m)(?<![\w.])(?:((?:took|real|user|sys|Time:|Wall time:|time=)\s*)\d+(?:m\d+)?(?:\.\d+)?" + _UNIT
+    r"(?m)(?<![\w.])(?:((?:took|real|user|sys|Time:|Wall time:?|time=)\s*)\d+(?:m\d+)?(?:\.\d+)?" + _UNIT
     + r"|(in\s*)(?:\d+\.\d+" + _UNIT + r"|\d+\s?(?:ms|[uµn]s)\b)"
     + r"|((?:FAILED|SUCCESSFUL|[Dd]one)\s+in\s+)\d+(?:m\s?\d+)?" + _UNIT
     + r"|(^Chunk ID: )[0-9a-f]+(?=\r?$))")
@@ -257,6 +259,11 @@ def _flagged_failed_again(text: str) -> bool:
 # 18 KB tool result against 0.2 ms; on every step of a 1,000-agent load that saturated the proxies' CPU and
 # added 2.7 s per request (S01 pre-flight, Oct 20).
 _PER_CALL = tuple(re.compile(p) for p in (
+    # Codex 0.165 code mode, when the model's script prints exec_command's whole answer: a random chunk id and the
+    # run time in it, {"chunk_id":"19c8be","wall_time_seconds":0.000005229,"exit_code":0,...} (a smoke-test
+    # rehearsal, Dec 10: 1,434 identical "cat status.txt" checks, never stopped)
+    r'("chunk_id":\s*")[0-9a-f]+(?=")',
+    r'("wall_time_seconds":\s*)\d+(?:\.\d+)?(?:[eE][-+]?\d+)?',
     # Hermes execute_code (tools/code_kernel.py, code_execution_tool.py): the cell's run time and the kernel's
     # execution count; Hermes's own loop guard drops both too (agent/tool_guardrails.py: "a model re-ran one
     # empty execute_code call 147 times unflagged")

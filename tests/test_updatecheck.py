@@ -106,7 +106,10 @@ class VerifyTest(unittest.TestCase):
             "gw-1": "c1cc25c6743ac8074655fe91b0865cf4d05fea638850dd836519269fc1af27fc",
             "gw-2": "22c321a684d7a82d5a1c96465f88ea7ec4672ae47205bf4932f0e7b779d28c00"})
         self.assertEqual(updatecheck.MANIFEST_URL,
+                         "https://raw.githubusercontent.com/flaming-ape/gorilla-warden/update-file/manifest.json")
+        self.assertEqual(updatecheck.RELEASE_MANIFEST_URL,
                          "https://github.com/flaming-ape/gorilla-warden/releases/latest/download/manifest.json")
+        self.assertEqual(updatecheck.RELEASE_PAGE, "https://github.com/flaming-ape/gorilla-warden/releases/latest")
         with open(updatecheck.__file__, encoding="utf-8") as f:
             src = f.read()
         self.assertNotIn("PROOF BUILD", src)
@@ -365,6 +368,70 @@ class FetchTest(unittest.IsolatedAsyncioTestCase):
         r.set_setting("updates_status", json.dumps({"last_try": NOW}))
         self.assertFalse(updatecheck.due(r, NOW + 3600))
         self.assertTrue(updatecheck.due(r, NOW + 86400))
+
+
+class AddressesTest(unittest.IsolatedAsyncioTestCase):
+    """1.1 #11: the branch copy first, the newest release's copy when the branch's can't be had; a mirror alone."""
+    async def asyncSetUp(self):
+        self.good = sign(payload(issued=int(time.time()), expires=int(time.time()) + 86400))
+        self.seen, self.answers = [], {}
+
+        async def h(request):
+            self.seen.append(request.path)
+            a = self.answers.get(request.path, 404)
+            return web.Response(status=a) if isinstance(a, int) else web.Response(body=a)
+        app = web.Application()
+        app.router.add_get("/{name}", h)
+        self.srv = TestServer(app)
+        await self.srv.start_server()
+        self.addAsyncCleanup(self.srv.close)
+        base = f"http://127.0.0.1:{self.srv.port}"
+        for name, path in (("MANIFEST_URL", "/branch"), ("RELEASE_MANIFEST_URL", "/release")):
+            pt = mock.patch.object(updatecheck, name, base + path)
+            pt.start()
+            self.addCleanup(pt.stop)
+        self.r = reg()
+
+    def test_addresses(self):
+        self.assertEqual(updatecheck.addresses(), (updatecheck.MANIFEST_URL, updatecheck.RELEASE_MANIFEST_URL))
+        self.assertEqual(updatecheck.addresses(updatecheck.MANIFEST_URL), updatecheck.addresses())
+        self.assertEqual(updatecheck.addresses("https://mirror.example/m.json"), ("https://mirror.example/m.json",))
+
+    async def test_branch_copy_used_release_not_asked(self):
+        self.answers = {"/branch": self.good, "/release": self.good}
+        st = await updatecheck.check_once(self.r, updatecheck.MANIFEST_URL, KEYS)
+        self.assertIsNone(st["error"])
+        self.assertEqual(self.seen, ["/branch"])
+
+    async def test_release_copy_when_branch_missing(self):
+        self.answers = {"/release": self.good}
+        st = await updatecheck.check_once(self.r, updatecheck.MANIFEST_URL, KEYS)
+        self.assertIsNone(st["error"])
+        self.assertEqual(self.seen, ["/branch", "/release"])
+        self.assertIsNotNone(updatecheck.stored(self.r, KEYS))
+
+    async def test_release_copy_when_branch_copy_not_ours(self):
+        self.answers = {"/branch": sign(payload(), key=Ed25519PrivateKey.generate()), "/release": self.good}
+        st = await updatecheck.check_once(self.r, updatecheck.MANIFEST_URL, KEYS)
+        self.assertIsNone(st["error"])
+        self.assertEqual(updatecheck.stored(self.r, KEYS)["issued"], json.loads(
+            base64.b64decode(json.loads(self.good)["payload"]))["issued"])
+
+    async def test_both_fail_first_failure_said(self):
+        self.answers = {"/release": b"not a signed file"}
+        st = await updatecheck.check_once(self.r, updatecheck.MANIFEST_URL, KEYS)
+        self.assertEqual(st["error"], "no update information was found")    # the branch's 404, not the release's
+        self.assertEqual(self.seen, ["/branch", "/release"])
+        self.assertIsNone(updatecheck.stored(self.r, KEYS))
+
+    async def test_mirror_alone(self):
+        self.answers = {"/mirror": self.good}
+        st = await updatecheck.check_once(self.r, f"http://127.0.0.1:{self.srv.port}/mirror", KEYS)
+        self.assertIsNone(st["error"])
+        self.assertEqual(self.seen, ["/mirror"])
+        self.answers = {"/release": self.good}
+        st = await updatecheck.check_once(self.r, f"http://127.0.0.1:{self.srv.port}/mirror", KEYS)
+        self.assertEqual(self.seen, ["/mirror", "/mirror"])          # a failing mirror never falls back to GitHub
 
 
 class ConfigTest(unittest.TestCase):

@@ -56,7 +56,10 @@ class PublishWorkflowTest(unittest.TestCase):
         self.assertIn("--draft", draft)
         self.assertLess(draft.index("SHA256SUMS.new"), draft.index("make_manifest.py payload"))
 
-    @unittest.skipUnless(shutil.which("bash") and shutil.which("sha256sum"), "needs bash and sha256sum")
+    # Not on Windows, like this file's other bash tests: the draft step runs on ubuntu-24.04 only, and Windows'
+    # `bash` may be another program than the one on PATH (gate 20261207-1955: exit 1, nothing on stderr)
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("sha256sum") and os.name != "nt",
+                         "needs bash and sha256sum (Linux, macOS)")
     def test_draft_sums_cover_every_file(self):
         """Dec 1: the run's SHA256SUMS (the Linux job's install-test layout) listed only the Linux files; the draft
         must list every file it carries, one sha256sum line each, and refuse a list without the Mac installer."""
@@ -85,7 +88,7 @@ class PublishWorkflowTest(unittest.TestCase):
                     self.assertNotEqual(r.returncode, 0)
                     self.assertIn("no line for *-macos-arm64.pkg", r.stdout + r.stderr)
                     continue
-                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 with open(os.path.join(d, "upload", "SHA256SUMS")) as f:
                     lines = f.read().splitlines()
                 want = sorted(f"{hashlib.sha256(data).hexdigest()}  {os.path.basename(rel)}"
@@ -193,6 +196,22 @@ class PublishWorkflowTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, f"{name}: {r.stderr}")
             for py in re.findall(r"<<'EOF'(?: > \S+)?\n(.*?)\nEOF", body, re.S):
                 compile(py, name, "exec")
+
+
+class MacReleaseCheckPipeTest(unittest.TestCase):
+    """mac_release_check.sh runs under pipefail: a pipe into a reader that stops early (grep -q, head) can kill the
+    writer with SIGPIPE (exit 141) and turn a true check false. The initech's MacBook, Dec 1: gw-mac-sign.sh's
+    `codesign -dvv | grep -q` failed 100 of 100 on macOS 27. Outputs are read in full from a file instead."""
+
+    def test_no_early_exit_reader_in_a_pipe(self):
+        with open(os.path.join(ROOT, "packaging", "mac_release_check.sh"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("set -euo pipefail", text)
+        code = [l for l in text.split("\n") if not l.lstrip().startswith("#")]
+        bad = [l for l in code if re.search(r"\|\s*(grep\s+-[A-Za-z]*q|head\b)", l)]
+        self.assertEqual(bad, [])
+        self.assertIn('spctl --status > "$WORK/spctl-status.txt" 2>&1 || true', text)
+        self.assertIn('if grep -q "assessments enabled" "$WORK/spctl-status.txt"; then', text)
 
 
 if __name__ == "__main__":

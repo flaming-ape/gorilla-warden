@@ -51,6 +51,15 @@ class ConfigValidationTest(unittest.TestCase):
                 self.refused(f"[{sec}]\n{key} = {v}\n", key, "0 or more")
         self.assertEqual(self.load("[admission]\nmax_wait_s = 0\n").admission_max_wait_s, 0)
 
+    def test_provider_wait(self):
+        # Dec 2: how long a silent provider is waited for; 0 would give up on every request at once
+        self.assertIsNone(self.load("").provider_wait_s)
+        self.assertEqual(self.load("[server]\nprovider_wait_s = 1800\n").provider_wait_s, 1800.0)
+        self.assertEqual(self.load("[server]\nprovider_wait_s = 90.5\n").provider_wait_s, 90.5)
+        for v in ("nan", "inf", "-1", "0", "0.5"):
+            self.refused(f"[server]\nprovider_wait_s = {v}\n", "provider_wait_s", "1 or more")
+        self.refused('[server]\nprovider_wait_s = "600"\n', "provider_wait_s")
+
     def test_machine_caps(self):
         c = self.load("[machine]\nmax_usd_per_day = 100.0\nmax_tokens_per_hour = 5000000\n")
         self.assertEqual((c.machine.max_usd_per_day, c.machine.max_tokens_per_hour), (100.0, 5000000))

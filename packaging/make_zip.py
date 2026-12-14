@@ -14,7 +14,7 @@ import time
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 
 def git_rev() -> str:

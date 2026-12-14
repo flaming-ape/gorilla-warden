@@ -230,5 +230,40 @@ class DebSystemService(DebBase):
         self.assertEqual(self.ran(), ["deb", "spaced"])                      # no system service of ours: not sys
 
 
+class DebGlibcFloor(unittest.TestCase):
+    """libc6 (>= x.y) comes from what the bundle's files need (glibc_floor), not from the build machine's glibc,
+    which made a .deb built on a newer system refuse to install on older ones. Floor and confstr are mocked
+    (no objdump or glibc on Windows/macOS)."""
+    def deps(self, floor=None, build="2.43"):
+        from unittest import mock
+        import glibc_floor
+        with mock.patch.object(glibc_floor, "floor", side_effect=floor) as f, \
+                mock.patch.object(make_deb.os, "confstr", return_value=f"glibc {build}", create=True), \
+                mock.patch("builtins.print"):
+            text = make_deb.control("amd64", 1, "1.0", make_deb.needed_glibc("/b"))
+        f.assert_called_once_with("/b")
+        return [ln for ln in text.splitlines() if ln.startswith("Depends:")]
+
+    def test_the_bundles_floor_not_the_build_machines(self):
+        self.assertEqual(self.deps(lambda b: ((2, 35, 0), {"gorilla-warden": (2, 35, 0)})),
+                         ["Depends: libc6 (>= 2.35)"])
+
+    def test_three_part_versions_kept(self):
+        self.assertEqual(self.deps(lambda b: ((2, 3, 4), {"x": (2, 3, 4)})), ["Depends: libc6 (>= 2.3.4)"])
+
+    def test_no_objdump_falls_back_to_the_build_glibc(self):
+        def missing(b):
+            raise FileNotFoundError("objdump")
+        self.assertEqual(self.deps(missing), ["Depends: libc6 (>= 2.43)"])
+
+    def test_unreadable_file_falls_back(self):
+        def bad(b):
+            raise SystemExit("objdump couldn't read x")
+        self.assertEqual(self.deps(bad), ["Depends: libc6 (>= 2.43)"])
+
+    def test_no_elf_files_falls_back(self):
+        self.assertEqual(self.deps(lambda b: ((0, 0, 0), {})), ["Depends: libc6 (>= 2.43)"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -138,8 +138,26 @@ def deb_arch() -> str:
                           check=True).stdout.strip()
 
 
-def control(arch: str, size_kb: int, version: str = VERSION) -> str:
-    glibc = os.confstr("CS_GNU_LIBC_VERSION").split()[-1]    # the bundle needs at least the build's glibc
+def needed_glibc(bundle: str) -> str:
+    """The lowest libc6 the bundle runs on: the highest GLIBC_x.y its ELF files require (packaging/glibc_floor.py),
+    the same number release.yml checks with --max. Falls back to the build machine's own glibc (always enough,
+    but too high when building on a newer system) when objdump can't tell."""
+    import glibc_floor
+    try:
+        top, per = glibc_floor.floor(bundle)
+    except (OSError, SystemExit) as e:         # no objdump, or a file it can't read
+        per, why = {}, str(e) or type(e).__name__
+    else:
+        why = "no ELF file with glibc version references"
+    if per:
+        return glibc_floor.fmt(top)
+    build = os.confstr("CS_GNU_LIBC_VERSION").split()[-1]
+    print(f"note: glibc floor unknown ({why[:120]}); the package asks for this machine's glibc {build}")
+    return build
+
+
+def control(arch: str, size_kb: int, version: str = VERSION, glibc: str = "") -> str:
+    glibc = glibc or os.confstr("CS_GNU_LIBC_VERSION").split()[-1]
     return f"""Package: gorilla-warden
 Version: {version}
 Architecture: {arch}
@@ -177,7 +195,7 @@ def main():
     size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(stage) for f in fs
                if not os.path.islink(os.path.join(d, f))) // 1024
     os.makedirs(os.path.join(stage, "DEBIAN"))
-    for name, text in (("control", control(arch, size, a.version)), ("postinst", POSTINST), ("prerm", PRERM)):
+    for name, text in (("control", control(arch, size, a.version, needed_glibc(bundle))), ("postinst", POSTINST), ("prerm", PRERM)):
         p = os.path.join(stage, "DEBIAN", name)
         with open(p, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
